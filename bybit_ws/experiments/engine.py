@@ -245,12 +245,14 @@ def _fine_slice(fine_times: list[int], open_time: int, prev_open_time: int) -> t
             bisect_left(fine_times, open_time + (open_time - prev_open_time)))
 
 
-def _advance_fine(exchange, fine: list[dict], lo: int, hi: int) -> bool:
+def _advance_fine(exchange, fine: list[dict], lo: int, hi: int, trail_fn=None) -> bool:
     """Прогнать открытую позицию по младшим барам slice'а. True — позиция закрылась."""
     for j in range(lo, hi):
         exchange.advance(fine[j])
         if not exchange.position:
             return True
+        if trail_fn:
+            trail_fn(fine[j]["close"])
     return False
 
 
@@ -294,16 +296,27 @@ def simulate(klines: list[dict], symbol: str, initial_balance: float,
     entry_bar: int | None = None
     # ponytail: младший ТФ только для проверки выходов; вход считается по грубому бару.
     fine_times = [b["open_time"] for b in exit_klines] if exit_klines else []
+    # Трейлинг/BE как unified_sl — опция params['trail']; по умолчанию выключен,
+    # чтобы baseline-метрики не менялись молча.
+    trail_fn = None
+    if params.get("trail"):
+        tight = float(params.get("trail_tight_pct", 3.0))
+        gap = float(params.get("trail_gap", 0.01))
+        trail_fn = lambda mark: exchange.trail(mark, tight, gap)
     for i in range(warmup, len(klines)):
         k = klines[i]
         if exit_klines and exchange.position:
             lo, hi = _fine_slice(fine_times, k["open_time"], klines[i - 1]["open_time"])
             if hi > lo:
-                _advance_fine(exchange, exit_klines, lo, hi)
+                _advance_fine(exchange, exit_klines, lo, hi, trail_fn)
             else:
                 exchange.advance(k)   # дырка в младших данных — проверяем грубым баром
+                if trail_fn and exchange.position:
+                    trail_fn(k["close"])
         else:
             exchange.advance(k)
+            if trail_fn and exchange.position:
+                trail_fn(k["close"])
         closes.append(k["close"])
 
         if exchange.position:

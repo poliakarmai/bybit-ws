@@ -85,6 +85,28 @@ class PaperExchange:
         # Обновление equity по close
         self._update_equity(close)
 
+    def trail(self, mark: float, tight_pct: float = 3.0, gap: float = 0.01):
+        """Трейлинг SL как tight-trail в unified_sl: +3% → mark∓gap.
+
+        Двигает SL только в прибыльную сторону и никогда не ниже entry —
+        монотонность, иначе SL осциллирует на микро-откатах (баг 17.09).
+        Вызывается движком (engine.simulate) при params['trail']; боевой
+        paper_trade.advance() не тронут.
+        """
+        pos = self.position
+        if not pos:
+            return
+        entry, long = pos['entry'], pos['side'] == 'Buy'
+        pnl_pct = ((mark - entry) / entry * 100) if long else ((entry - mark) / entry * 100)
+        if pnl_pct < tight_pct:
+            return
+
+        target = mark * (1 - gap) if long else mark * (1 + gap)
+        better = (target > pos['sl'] and target > entry if long
+                  else target < pos['sl'] and target < entry)
+        if better:
+            pos['sl'] = round(target, 6)
+
     def open_long(self, price: float, sl: float, tp: float | None, qty: float, entry_time: int):
         entry_fee = qty * price * MAKER_FEE  # PostOnly-вход: maker, без проскальзывания
         self.balance -= entry_fee
