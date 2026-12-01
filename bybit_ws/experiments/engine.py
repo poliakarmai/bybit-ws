@@ -289,10 +289,14 @@ def simulate(klines: list[dict], symbol: str, initial_balance: float,
     funding_rows = load_funding(symbol, funding_db)
     exchange = PaperExchange(symbol, klines, initial_balance,
                              funding_fn=lambda o, c: funding_in_window(funding_rows, o, c))
-    closes: list[float] = []
+    # bars до warmup не выбрасываем: BB считается по истории, иначе окно короче
+    # warmup+bb_period не даёт ни одного входа (walk-forward на 30 днях = 0 сделок)
+    # warmup не может съесть окно целиком: на коротком окне режет до половины
+    warmup = int(params.get("warmup_bars", max(50, bb_period + 1)))
+    warmup = min(warmup, max(bb_period, len(klines) // 2))
+    closes: list[float] = [b["close"] for b in klines[:warmup]]
     equity_curve = [initial_balance]
 
-    warmup = max(50, bb_period + 1)
     entry_bar: int | None = None
     # ponytail: младший ТФ только для проверки выходов; вход считается по грубому бару.
     fine_times = [b["open_time"] for b in exit_klines] if exit_klines else []

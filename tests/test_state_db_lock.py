@@ -46,8 +46,11 @@ def test_concurrent_writes_serialized(sdb):
             for i in range(n):
                 sym = f'{tag}{i}USDT'
                 trade_id = sdb.add_trade(sym, 'Buy', 'test', 1.0, 1.0, 1.0, 0.0)
-                row = sdb.conn.execute(
-                    'SELECT symbol FROM trade_history WHERE id=?', (trade_id,)).fetchone()
+                # чтение тоже под локом: прямой conn.execute из двух потоков =
+                # sqlite3.InterfaceError уже через пару прогонов (флейк 01.12)
+                with sdb._lock:
+                    row = sdb.conn.execute(
+                        'SELECT symbol FROM trade_history WHERE id=?', (trade_id,)).fetchone()
                 assert row and row[0] == sym, f'{tag}: id {trade_id} -> {row}'
                 sdb.set_kv(f'{tag}:{i}', i)
         except Exception as e:

@@ -47,17 +47,20 @@ def test_simulate_uses_exit_klines():
     import math
 
     start = 1_700_000_000_000 - 1_700_000_000_000 % DAY
-    klines = [_daily(start + i * DAY, 100 + math.sin(i / 3)) for i in range(90)]
-    klines[75] = _daily(start + 75 * DAY, 100 + math.sin(75 / 3), low=80.0, high=125.0)
+    klines = [_daily(start + i * DAY, 100 + math.sin(i / 3)) for i in range(120)]
+    # бар, где внутри дня есть и SL, и TP: грубый движок берёт SL (проверяется первым)
+    klines[90] = _daily(start + 90 * DAY, 100 + math.sin(90 / 3), low=70.0, high=130.0)
     params = {"min_score": -100, "sl_pct": 0.03, "rr_ratio": 2.0, "risk_pct": 5.0}
 
-    coarse_trades, _ = engine.simulate(klines, "TEST", 1000.0, params)
-    assert coarse_trades and coarse_trades[0]["reason"] == "SL"
+    coarse, _ = engine.simulate(klines, "TEST", 1000.0, params)
+    assert coarse and coarse[0]["reason"] == "SL"
+    entry, exit_day = coarse[0]["entry"], coarse[0]["exit_time"] // DAY
 
-    # Младшие бары только за день 75: TP достигается до SL.
-    fine = [_daily(start + 75 * DAY + i * 900_000, 100.0) for i in range(96)]
-    fine[0] = _daily(start + 75 * DAY, 100.0, low=100.0, high=130.0)
-    fine[1] = _daily(start + 75 * DAY + 900_000, 100.0, low=70.0)
+    # Младшие бары только за день выхода: сначала цена уходит выше TP, потом ниже SL.
+    fine = [_daily(exit_day * DAY + i * 900_000, entry * 1.2) for i in range(96)]
+    fine[0] = _daily(exit_day * DAY, entry * 1.2, low=entry * 1.2, high=entry * 1.5)
+    fine[1] = _daily(exit_day * DAY + 900_000, entry * 0.5, low=entry * 0.5, high=entry * 1.2)
     fine_trades, _ = engine.simulate(klines, "TEST", 1000.0, params, exit_klines=fine)
+
     assert fine_trades and fine_trades[0]["reason"] == "TP"
-    assert fine_trades[0]["entry_time"] == coarse_trades[0]["entry_time"]
+    assert fine_trades[0]["entry_time"] == coarse[0]["entry_time"]
