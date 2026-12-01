@@ -51,3 +51,4 @@ state.db
 models_v2/*.pt
 models_v2/*scaler*.json
 models_v2/klines_cache/
+models_v2/*.npz

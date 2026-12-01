@@ -28,6 +28,8 @@ from pathlib import Path
 
 import numpy as np
 
+import lstm_regime
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from lstm_regime import (
@@ -237,8 +239,13 @@ def main():
     ap.add_argument('--calib', type=float, default=0.10)
     ap.add_argument('--max-class-weight', type=float, default=10.0)
     ap.add_argument('--out-suffix', default='', help='suffix for artifacts (e.g. _seed1)')
+    ap.add_argument('--low-vol-range', type=float, default=None,
+                    help='порог LOW_VOL: avg range < N%% (по умолчанию — прод-константа)')
     ap.add_argument('--self-check', action='store_true', help='проверить метрики на игрушечных данных')
     args = ap.parse_args()
+    if args.low_vol_range is not None:
+        # Порог метки — калибровочный винт: 1.5% давал 0.2% сэмплов, класс невыучим.
+        lstm_regime.LOW_VOL_MAX_RANGE = args.low_vol_range
 
     if args.self_check:
         _self_check()
@@ -469,6 +476,7 @@ def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     sfx = args.out_suffix
     torch.save(model.state_dict(), OUT_DIR / f'lstm_regime_v2{sfx}.pt')
+    np.savez(OUT_DIR / f'holdout{sfx}.npz', probs=P_ho, y=yho, ts=ts[ho])
     with open(OUT_DIR / f'lstm_regime_v2_scaler{sfx}.json', 'w') as f:
         json.dump({'min_': scaler.min_.tolist(), 'max_': scaler.max_.tolist(),
                    'kind': 'FeatureScaler(minmax)'}, f, indent=2)
