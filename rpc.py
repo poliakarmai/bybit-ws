@@ -581,23 +581,18 @@ class RPCHandler(BaseHTTPRequestHandler):
         if not self._check_auth():
             return _error(self, 'Unauthorized', 'Invalid or missing Bearer token', 401)
 
-        # Алиасы (короткие пути)
+        # Алиасы (короткие пути). /metrics → Prometheus-формат (так и работало: первая
+        # ветка выигрывала, остальные были недостижимы); JSON-метрики — /rpc/metrics.
         if path == "/metrics":
             return self._handle_metrics_prometheus()
-        if path == "/health":
-            return self._handle_health()
         if path == "/positions":
             return self._handle_positions()
         if path == "/orders":
             return self._handle_orders()
-        if path == "/metrics":
-            return self._handle_metrics()
         if path == "/risk":
             return self._handle_risk()
         if path == "/balance":
             return self._handle_balance()
-        if path == "/metrics":
-            return self._handle_metrics_prometheus()
         if path == "/signals":
             return self._handle_signals()
         if path == "/config":
@@ -704,13 +699,6 @@ class RPCHandler(BaseHTTPRequestHandler):
             self._handle_set_tp(body)
         elif path == "/generate-jwt":
             self._handle_generate_jwt(body)
-        # ── Paper Trading ──
-        elif path == "/paper/balance":
-            self._handle_paper_balance()
-        elif path == "/paper/positions":
-            self._handle_paper_positions()
-        elif path == "/paper/summary":
-            self._handle_paper_summary()
         else:
             self.send_response(404)
             self.end_headers()

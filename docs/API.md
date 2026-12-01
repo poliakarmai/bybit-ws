@@ -97,7 +97,6 @@
 | `/logs` | Последние строки лога | `{lines?}` |
 | `/reset-token` | Новый RPC-токен | — |
 | `/generate-jwt` | JWT для Android | — |
-| `/paper/balance` · `/paper/positions` · `/paper/summary` | Paper Trading (`BYBIT_PAPER_ENABLED=1`) | — |
 
 ### `/enter` — двухшаговый confirm
 

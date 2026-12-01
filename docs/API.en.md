@@ -97,7 +97,6 @@ returns `401` without Bearer — verified live on 26.10.2026.
 | `/logs` | Latest log lines | `{lines?}` |
 | `/reset-token` | New RPC token | — |
 | `/generate-jwt` | JWT for Android | — |
-| `/paper/balance` · `/paper/positions` · `/paper/summary` | Paper Trading (`BYBIT_PAPER_ENABLED=1`) | — |
 
 ### `/enter` — Two-Step Confirm
 
