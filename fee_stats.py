@@ -21,7 +21,7 @@ from .api import bybit
 WINDOW_MS = 6 * 86400 * 1000  # лимит биржи: 7 дней на окно (order/history и execution/list)
 
 
-def _paged(path, days, limit=50):
+def _paged(path, days, limit=50, extra=''):
     """Все записи эндпоинта за period; окна по 6 дней + nextPageCursor."""
     now = int(time.time() * 1000)
     rows, end = [], now
@@ -30,7 +30,7 @@ def _paged(path, days, limit=50):
         start = max(end - WINDOW_MS, floor)
         cursor = ''
         while True:
-            q = f'{path}?category=linear&startTime={start}&endTime={end}&limit={limit}'
+            q = f'{path}?category=linear&startTime={start}&endTime={end}&limit={limit}{extra}'
             if cursor:
                 q += f'&cursor={cursor}'
             j = bybit('GET', q)
@@ -84,6 +84,25 @@ def summarize(orders, executions):
     }
 
 
+def account_totals(days=30):
+    """Итоги счёта по transaction-log: gross/net PnL и комиссии за период.
+
+    Комиссии = Σchange − ΣcashFlow: `change` — нетто (минус комиссия открытия и
+    закрытия), `cashFlow` — gross. Открывающая комиссия в закрывающем PnL не видна,
+    поэтому «комиссии» по одной ноге (как в run()) занижают счёт в разы.
+    """
+    tr = _paged('/v5/account/transaction-log', days, extra='&type=TRADE')
+    st = _paged('/v5/account/transaction-log', days, extra='&type=SETTLEMENT')
+    total = lambda rows, k: sum(float(r.get(k) or 0) for r in rows)
+    return {
+        'records': len(tr),
+        'gross': total(tr, 'cashFlow'),
+        'net': total(tr, 'change'),
+        'fees': total(tr, 'cashFlow') - total(tr, 'change'),  # cost > 0
+        'funding': total(st, 'change'),
+    }
+
+
 def run(days=30):
     s = summarize(_paged('/v5/order/history', days), _paged('/v5/execution/list', days, limit=100))
     print(f'=== входы за {days} дн.')
@@ -97,7 +116,18 @@ def run(days=30):
     return s
 
 
+def run_total(days=30):
+    t = account_totals(days)
+    print(f'=== счёт за {days} дн. (transaction-log, {t["records"]} записей TRADE)')
+    print(f"gross (cashFlow) ${t['gross']:+.2f}  net (change) ${t['net']:+.2f}")
+    print(f"комиссии (открытие+закрытие) ${t['fees']:.2f}  фандинг ${t['funding']:+.2f}")
+    return t
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('--days', type=int, default=30)
-    run(ap.parse_args().days)
+    ap.add_argument('--total', action='store_true',
+                    help='итоги счёта из transaction-log (комиссии по всем ногам)')
+    args = ap.parse_args()
+    run_total(args.days) if args.total else run(args.days)
