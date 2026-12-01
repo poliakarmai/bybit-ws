@@ -23,6 +23,7 @@ import json
 import math
 import sqlite3
 import subprocess
+from bisect import bisect_left
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from statistics import mean, stdev
@@ -227,8 +228,35 @@ def funding_in_window(rows: list[tuple[int, float]], open_ms: int, close_ms: int
 
 # ── симуляция ──────────────────────────────────────────────────
 
+def load_exit_klines(symbol: str, params: dict, start_ms: int, end_ms: int):
+    """Младший ТФ для выходов, если params['exit_interval'] задан (иначе None).
+
+    Живой контур входит по дневкам, а выходит внутри дня (цикл 30с). Без младшего
+    ТФ движок проверяет SL/TP только по дневному high/low и потому видит другие
+    сделки (WR 17–37% против живых 68%).
+    """
+    iv = params.get("exit_interval")
+    return fetch_klines(symbol, str(iv), start_ms, end_ms) if iv else None
+
+
+def _fine_slice(fine_times: list[int], open_time: int, prev_open_time: int) -> tuple[int, int]:
+    """Границы младших баров, попадающих в грубый бар [open_time, next open_time)."""
+    return (bisect_left(fine_times, open_time),
+            bisect_left(fine_times, open_time + (open_time - prev_open_time)))
+
+
+def _advance_fine(exchange, fine: list[dict], lo: int, hi: int) -> bool:
+    """Прогнать открытую позицию по младшим барам slice'а. True — позиция закрылась."""
+    for j in range(lo, hi):
+        exchange.advance(fine[j])
+        if not exchange.position:
+            return True
+    return False
+
+
 def simulate(klines: list[dict], symbol: str, initial_balance: float,
-             params: dict, funding_db=None) -> tuple[list[dict], list[float]]:
+             params: dict, funding_db=None,
+             exit_klines: list[dict] | None = None) -> tuple[list[dict], list[float]]:
     """Детерминированный прогон Bollinger Grid на заданных свечах.
 
     Логика зеркалит paper_trade.run_backtest: вход на Lower BB по 6-метричному
@@ -264,9 +292,18 @@ def simulate(klines: list[dict], symbol: str, initial_balance: float,
 
     warmup = max(50, bb_period + 1)
     entry_bar: int | None = None
+    # ponytail: младший ТФ только для проверки выходов; вход считается по грубому бару.
+    fine_times = [b["open_time"] for b in exit_klines] if exit_klines else []
     for i in range(warmup, len(klines)):
         k = klines[i]
-        exchange.advance(k)
+        if exit_klines and exchange.position:
+            lo, hi = _fine_slice(fine_times, k["open_time"], klines[i - 1]["open_time"])
+            if hi > lo:
+                _advance_fine(exchange, exit_klines, lo, hi)
+            else:
+                exchange.advance(k)   # дырка в младших данных — проверяем грубым баром
+        else:
+            exchange.advance(k)
         closes.append(k["close"])
 
         if exchange.position:

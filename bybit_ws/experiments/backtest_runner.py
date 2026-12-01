@@ -48,7 +48,9 @@ def run_one(symbol: str, days: int, interval: str, end_date: str | None,
     start_ms = end_ms - days * 86400 * 1000
 
     klines = engine.fetch_klines(symbol, interval, start_ms, end_ms)
-    trades, equity_curve = engine.simulate(klines, symbol, balance, params)
+    exit_klines = engine.load_exit_klines(symbol, params, start_ms, end_ms)
+    trades, equity_curve = engine.simulate(klines, symbol, balance, params,
+                                           exit_klines=exit_klines)
     metrics = engine.compute_metrics(trades, equity_curve, balance, interval)
 
     data_range = {

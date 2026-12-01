@@ -126,7 +126,9 @@ def main(argv=None) -> int:
         params = dict(engine.DEFAULT_PARAMS)
         params.update(v.get("params", {}))
         t0 = time.time()
-        trades, equity = engine.simulate(klines, args.symbol, args.balance, params)
+        exit_klines = engine.load_exit_klines(args.symbol, params, start_ms, end_ms)
+        trades, equity = engine.simulate(klines, args.symbol, args.balance, params,
+                                         exit_klines=exit_klines)
         metrics = engine.compute_metrics(trades, equity, args.balance, args.interval)
         elapsed = time.time() - t0
 
