@@ -256,8 +256,8 @@ def _import_bybit_trades(data_dir):
                     try:
                         _d = _json.loads(_line)
                         existing_keys.add((_d.get('symbol',''), _d.get('ts',0), _d.get('side','')))
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        log_event(f'⚠️ main_async: trades.jsonl line parse (dedup key): {type(e).__name__}: {e}')
     hist = bybit('GET', '/v5/position/closed-pnl?category=linear&limit=100')
     imported = 0
     if hist and hist.get('retCode') == 0:
@@ -359,8 +359,8 @@ def _import_bybit_trades(data_dir):
                                 from .alerts import send_telegram_alert as _tg
                                 _tg(f'💀 {exit_reason} {sym} ({closing_side}): ${pnl:.2f} '
                                     f'при {lev}x, {qty} шт', level='STOP')
-                            except Exception:
-                                pass
+                            except Exception as e:
+                                log_event(f'⚠️ main_async: STOP telegram alert: {type(e).__name__}: {e}')
                     except Exception as e:
                         log_event(f'⚠️ trade_history insert failed for {sym}: {e}')
                     # ── v4: Exit reason tracking + streak ──
@@ -842,8 +842,8 @@ async def heavy_cycle_async(cfg, positions, cycle_count, orders=None):
                 sym = msg.split()[0] if msg else ''
                 if sym:
                     sync_db.inc_dca_for_symbol(sym)
-            except Exception:
-                pass
+            except Exception as e:
+                log_event(f'⚠️ main_async: DCA counter inc: {type(e).__name__}: {e}')
 
     # Partial TP (каждые 4 цикла)
     if cycle_count % 4 == 0:
@@ -856,8 +856,8 @@ async def heavy_cycle_async(cfg, positions, cycle_count, orders=None):
                 sym = msg.split()[0] if msg else ''
                 if sym:
                     sync_db.inc_partial_tp_for_symbol(sym)
-            except Exception:
-                pass
+            except Exception as e:
+                log_event(f'⚠️ main_async: partial TP counter inc: {type(e).__name__}: {e}')
 
     # Ждём параллельные задачи
     if tasks:
@@ -1225,8 +1225,8 @@ async def async_main_loop():
                                 for r, s in sorted(regime_stats.items())
                             )
                             log_event(f'📊 Regime stats: {summary}')
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        log_event(f'⚠️ main_async: regime-aware stats: {type(e).__name__}: {e}')
 
                     # ── NEW v6: feature importance ──
                     try:
@@ -1237,8 +1237,8 @@ async def async_main_loop():
                             useless = [f for f, p in filter_perf.items() if not p.get("useful")]
                             if useful or useless:
                                 log_event(f'🔍 Filters: useful={useful}, weak={useless}')
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        log_event(f'⚠️ main_async: filter performance tracking: {type(e).__name__}: {e}')
 
                     # ── NEW v7-10: composite score + stress test + v10 features ──
                     try:
@@ -1308,8 +1308,8 @@ async def async_main_loop():
                             if adjustments:
                                 ver = save_params_version(adjustments, "self_learn")
                                 log_event(f'📝 v{ver}')
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        log_event(f'⚠️ main_async: self_learn composite/stress block: {type(e).__name__}: {e}')
 
                     # ── V9: ensemble bandit status ──
                     try:
@@ -1328,8 +1328,8 @@ async def async_main_loop():
                         rdd_status = rdd.get_status()
                         if rdd_status["drift_detected"]:
                             log_event(f'🚨 Regime Drift: {rdd_status["drift_regime"]} since {rdd_status["drift_since"]}')
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        log_event(f'⚠️ main_async: ensemble bandit / regime drift status: {type(e).__name__}: {e}')
 
                     # ── NEW v8: drift detector ──
                     try:
@@ -1340,8 +1340,8 @@ async def async_main_loop():
                             log_event(f'🚨 DRIFT DETECTED: WR={status["current_wr"]:.1%} '
                                       f'vs baseline={status["baseline_wr"]:.1%} '
                                       f'delta={status["drift_delta"]:.1%}')
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        log_event(f'⚠️ main_async: drift detector status: {type(e).__name__}: {e}')
                 except Exception as e:
                     log_event(f'⚠️ self_learn error: {e}')
 
@@ -1371,8 +1371,8 @@ async def async_main_loop():
                         'ts': time.time(),
                     },
                 })
-            except Exception:
-                pass
+            except Exception as e:
+                log_event(f'⚠️ main_async: WS push of positions to dashboard: {type(e).__name__}: {e}')
 
             # Ждём до следующего цикла
             cycle_sec = float(cfg.monitor.cycle_seconds)
@@ -1403,13 +1403,13 @@ def run():
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
             loop.add_signal_handler(sig, _shutdown)
-        except NotImplementedError:
-            pass
+        except NotImplementedError as e:
+            log_event(f'⚠️ main_async: loop.add_signal_handler: {type(e).__name__}: {e}')
 
     try:
         loop.run_until_complete(async_main_loop())
-    except KeyboardInterrupt:
-        pass
+    except KeyboardInterrupt as e:
+        log_event(f'⚠️ main_async: async_main_loop KeyboardInterrupt: {type(e).__name__}: {e}')
     finally:
         loop.close()
 

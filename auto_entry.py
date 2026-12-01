@@ -49,8 +49,8 @@ def _get_bb_ws(symbol, interval='D'):
                 bb = ws_get_bb(symbol, interval)
                 if bb and bb.get('lower', 0) > 0:
                     return bb
-        except Exception:
-            pass
+        except Exception as e:
+            log_event(f'⚠️ auto_entry: BB fallback: {type(e).__name__}: {e}')
     return get_bb_data(symbol, interval)
 
 COOLDOWN_FILE = os.path.join(DATA_DIR, 'cooldown.json')
@@ -685,8 +685,8 @@ def auto_entry_scan(positions):
             for sym, params in optuna_p.items():
                 if 'min_score' in params:
                     _optuna_min_scores[sym] = params['min_score']
-        except Exception:
-            pass
+        except Exception as e:
+            log_event(f'⚠️ auto_entry: optuna min_score load: {type(e).__name__}: {e}')
     all_watch = scan_universe()
 
     try:
@@ -734,8 +734,8 @@ def auto_entry_scan(positions):
             sym_min_score = get_symbol_params(sym, 'min_score', sym_min_score)
             # Session modifier
             sym_min_score = int(sym_min_score * get_session_modifier('min_score'))
-        except Exception:
-            pass
+        except Exception as e:
+            log_event(f'⚠️ auto_entry: per-symbol min_score (bandit/profile/session): {type(e).__name__}: {e}')
         if result and result['score'] >= sym_min_score:
             scored.append(result)
 
@@ -758,8 +758,8 @@ def auto_entry_scan(positions):
                 if streak.get("blocked"):
                     log_event(f'🛑 STREAK BLOCK: {streak["consecutive_losses"]} losses — входы заблокированы на {streak["remaining_hours"]:.1f}ч')
                     continue
-            except Exception:
-                pass
+            except Exception as e:
+                log_event(f'⚠️ auto_entry: streak block check: {type(e).__name__}: {e}')
 
             cooldown = _load_cooldown()
             cfg = Config()
@@ -836,8 +836,8 @@ def auto_entry_scan(positions):
                     else:
                         qty = q2
                         log_event(f'⚠️ STREAK SIZE: {streak["consecutive_losses"]} losses → size ×{mult} → {qty}')
-            except Exception:
-                pass
+            except Exception as e:
+                log_event(f'⚠️ auto_entry: streak size multiplier: {type(e).__name__}: {e}')
             if skipped_by_streak:
                 continue
 
@@ -920,11 +920,11 @@ def auto_entry_scan(positions):
                         _sdb.log_counterfactual(sym, 'Buy', s['score'], s['bb_pos'],
                                                 s['cur'], get_orderbook_imbalance(sym),
                                                 f'ob:{ob_reason}')
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        log_event(f'⚠️ auto_entry: counterfactual entry log: {type(e).__name__}: {e}')
                     continue
-            except Exception:
-                pass  # фильтр недоступен → не блокируем
+            except Exception as e:
+                log_event(f'⚠️ auto_entry: orderbook imbalance filter: {type(e).__name__}: {e}')
 
             # ── Volume confirmation filter (28.06) ──
             try:
@@ -933,8 +933,8 @@ def auto_entry_scan(positions):
                 if not vol_ok:
                     log_event(f'📊 VOL BLOCK {sym}: {vol_reason}')
                     continue
-            except Exception:
-                pass  # фильтр недоступен → не блокируем
+            except Exception as e:
+                log_event(f'⚠️ auto_entry: volume filter: {type(e).__name__}: {e}')
 
             # ── Фаза 6.8: Cross-model entry judge (Nemotron) ──
             try:
@@ -1101,16 +1101,16 @@ def auto_entry_scan(positions):
                     )
                     if should_use_canary():
                         mark_canary_entry(sym, 'buy', time.time())
-                except Exception:
-                    pass
+                except Exception as e:
+                    log_event(f'⚠️ auto_entry: canary entry mark: {type(e).__name__}: {e}')
                 # ── Bandit: фиксируем руку, которая решала по этому входу ──
                 try:
                     from bybit_ws.journal.self_learn import record_arm_assignment
                     _arm = _SCAN_ARMS.pop((sym, 'buy'), None)
                     if _arm:
                         record_arm_assignment(sym, 'buy', time.time(), _arm[0], _arm[1])
-                except Exception:
-                    pass
+                except Exception as e:
+                    log_event(f'⚠️ auto_entry: bandit arm assignment: {type(e).__name__}: {e}')
                 # -- Фаза 5.3: A/B-тест стратегий (успешный вход) --
                 try:
                     from .ab_test import (
