@@ -152,6 +152,10 @@ def test_margin_for_strategy_wires_shadow(monkeypatch):
     """
     calls = []
     monkeypatch.setattr(ps, 'check_correlation_shadow', lambda s, m: calls.append((s, m)))
+    # lock_reason импортируется внутри margin_for_strategy (`from .protections import`),
+    # поэтому патчить надо источник, а не атрибут ps — иначе тест ловит реальные замки.
+    from bybit_ws import protections
+    monkeypatch.setattr(protections, 'lock_reason', lambda *a, **k: None)
     monkeypatch.setattr(ps, 'lock_reason', lambda *a, **k: None, raising=False)
     monkeypatch.setattr(ps, 'get_deposit', lambda force_refresh=False: 100.0)
     margin = ps.margin_for_strategy('long', score=5.5, symbol='ADAUSDT')

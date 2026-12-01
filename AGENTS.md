@@ -96,7 +96,7 @@ bybit-ws/
 ├── volatility_filter.py   ← Volatility Regime Filter (off-by-default: блок входа при ATR-скачке + vol-scaled sizing)
 ├── risk_manager.py       ← Risk + BlackSwan (v2: alert only) + emergency_close
 ├── entry_judge.py        ← Cross-model judge (DeepSeek, fail-closed)
-├── lstm_regime.py         ← LSTM-классификатор режима (82.3% — заявлено 01.08, не перезамерялось; 5 классов)
+├── lstm_regime.py         ← LSTM-классификатор режима (5 классов; честный holdout-замер — § LSTM Market Regime)
 ├── lstm_world_model.py    ← Multi-task OHLCV prediction + entry scoring
 ├── rpc.py                ← HTTP RPC (:8766, http.server, не JSON-RPC) + /kill_switch + /metrics + one-click
 ├── state_db.py           ← SQLite SSOT (WAL, busy_timeout=5с). `trade_history`: pnl (net), fees, leverage, external_id, manual; миграции — `_migrate()`
@@ -343,7 +343,7 @@ systemctl --user restart bybit-ws-async
 
 ## LSTM Market Regime
 
-- **Модель:** 82.3% точность — **заявлено 01.08.2026, повторно не замерялось** (число из истории обучения, не из живого прогона). Живой источник: `lstm_hmac.json` / логи переобучения.
+- **Точность:** 82.3% из истории 01.08 — **недействительно**: мерилось на сплите по индексу, где «валидацией» были другие монеты, а веса классов и скейлер фитились на всём датасете. Честный замер (`--train`, временной holdout 20% + purge 7 дней, 1800 дней × 8 мажоров, seed 42): **acc 0.43 против majority-baseline 0.27 (+16.6 п.п.), macro-F1 0.24, ECE 0.04**; гейт `conf>=60` покрывает 7.3% дней с точностью 0.63. Тренд не детектируется (AUC 0.56 в постановке trend/chop) — ограничение признаков, не разметки. Класс LOW_VOL редкий по факту (0.2% сэмплов) и не выучивается; расширение порога до 2.5% замерено и ухудшает модель (acc 0.43 → 0.35, ECE 0.04 → 0.14).
 - **Классы:** TRENDING_UP, TRENDING_DOWN, RANGING, HIGH_VOL, LOW_VOL
 - **Feature flag:** `BYBIT_REGIME_AUTO=1` — авто-переключение LONG/SHORT
 - **CLI:** `python3 -m bybit_ws.lstm_regime --predict`
