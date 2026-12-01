@@ -91,8 +91,8 @@ def ws_broadcast(data):
         return
     try:
         asyncio.run_coroutine_threadsafe(_ws_broadcast_async(data), _ws_loop)
-    except Exception:
-        pass
+    except Exception as e:
+        log_event(f'⚠️ rpc: ws_broadcast from sync code: {type(e).__name__}: {e}')
 
 def start_ws_server(port=8767, bind='127.0.0.1'):
     """Запустить WebSocket-сервер в фоновом потоке. Возвращает поток."""
@@ -155,8 +155,8 @@ _BB_CACHE_LOCK = threading.Lock()
 def _save_bb_cache():
     try:
         _BB_CACHE_FILE.write_text(json.dumps(_BB_CACHE))
-    except Exception:
-        pass
+    except Exception as e:
+        log_event(f'⚠️ rpc: BB cache save: {type(e).__name__}: {e}')
 
 
 def verify_state_consistency() -> dict:
@@ -418,8 +418,8 @@ def _get_auth_token() -> str:
         token = cfg.rpc.get('auth_token', '')
         if token and not token.startswith('${'):
             return token
-    except Exception:
-        pass
+    except Exception as e:
+        log_event(f'⚠️ rpc: auth token from config: {type(e).__name__}: {e}')
     # Автогенерация: сохраняем в state.db/kv_store
     try:
         from .state_db import db
@@ -1173,8 +1173,8 @@ class RPCHandler(BaseHTTPRequestHandler):
                     if d.date() == datetime.datetime.now(datetime.UTC).date():
                         today_key = k
                         break
-                except Exception:
-                    pass
+                except Exception as e:
+                    log_event(f'⚠️ rpc: metrics date key parse (daily pnl): {type(e).__name__}: {e}')
         daily_pnl = metrics.get(today_key, {}).get("pnl_total", 0) if today_key else 0
         lines.append('# HELP bybit_ws_daily_pnl Daily realized PnL')
         lines.append('# TYPE bybit_ws_daily_pnl gauge')
@@ -1203,8 +1203,8 @@ class RPCHandler(BaseHTTPRequestHandler):
                     if d.date() == datetime.datetime.now(datetime.UTC).date():
                         last_trade_date = date_key
                         break
-                except Exception:
-                    pass
+                except Exception as e:
+                    log_event(f'⚠️ rpc: metrics date key parse (daily loss): {type(e).__name__}: {e}')
 
         daily_loss = metrics.get(last_trade_date, {}).get("pnl_total", 0) if last_trade_date else 0
         # Добавляем unrealized PnL из positions.json
@@ -1416,11 +1416,11 @@ class RPCHandler(BaseHTTPRequestHandler):
                     try:
                         for _ in as_completed(futures, timeout=45):
                             pass  # результаты в rest_results
-                    except TimeoutError:
+                    except TimeoutError as e:
                         # Часть REST-фетчей не успела (холодный кеш). Раньше это летело в
                         # catch-all → HTTP 500, и потребители (бот) показывали «нет данных».
                         # Теперь отдаём то, что успели собрать.
-                        pass
+                        log_event(f'⚠️ rpc: REST fetch timeout (partial results): {type(e).__name__}: {e}')
 
                 _save_bb_cache()
 
@@ -1857,8 +1857,8 @@ class RPCHandler(BaseHTTPRequestHandler):
         try:
             from .ab_test import record_outcome_for_symbol
             record_outcome_for_symbol(symbol, 'MANUAL', pos['mark'], pnl)
-        except Exception:
-            pass
+        except Exception as e:
+            log_event(f'⚠️ rpc: A/B test outcome record: {type(e).__name__}: {e}')
         direction = '📈 LONG' if pos['side'] == 'Buy' else '📉 SHORT'
         entry_str = str(pos['entry'])
         mark_str = str(pos['mark'])

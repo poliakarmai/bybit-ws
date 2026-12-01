@@ -72,12 +72,13 @@ def _get_wallet_balance() -> dict | None:
                     'equity': equity,
                     'totalWalletBalance': acc.get('totalWalletBalance') or equity,
                 }
-    except Exception:
-        pass
+    except Exception as e:
+        log_event(f'⚠️ risk_manager: account wallet balance: {type(e).__name__}: {e}')
 
     return None
 
 # ── Константы ─────────────────────────────────────────────────────────────
+from .alerts import log_event
 from .correlation import (
     CORRELATION_THRESHOLD,  # дедупликация: источник в correlation.py
 )
@@ -171,8 +172,8 @@ def check_symbol_concentration(symbol: str, new_margin: float, positions: dict) 
         from .position_sizing import _FB_MIN_MARGIN
         from .position_sizing import _p as _ps_p
         floor_margin = float(_ps_p('min_margin', _FB_MIN_MARGIN))
-    except Exception:
-        pass
+    except Exception as e:
+        log_event(f'⚠️ risk_manager: min_margin floor load: {type(e).__name__}: {e}')
 
     if risk_pct > MAX_RISK_PER_SYMBOL_PCT and total_margin > floor_margin:
         return _dec(False, (
@@ -528,8 +529,8 @@ def check_cluster_risk(
             try:
                 from .alerts import log_event
                 log_event(f'⚠️ Cluster risk ({mode}): {reason}')
-            except Exception:
-                pass
+            except Exception as e:
+                log_event(f'⚠️ risk_manager: cluster risk log_event: {type(e).__name__}: {e}')
 
         if over and mode == 'enforce':
             return False, reason
