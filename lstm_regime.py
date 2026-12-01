@@ -11,8 +11,12 @@ lstm_regime.py — LSTM-классификатор рыночного режим
   TRENDING_UP:   return > +5%
   TRENDING_DOWN: return < -5%
   HIGH_VOL:      avg daily range > 4%
-  LOW_VOL:       avg daily range < 1.5%
+  LOW_VOL:       avg daily range < LOW_VOL_MAX_RANGE (2.5%)
   RANGING:       иначе
+
+Порог LOW_VOL поднят с 1.5%: на 1800 днях × 8 мажорах (LOOKAHEAD=7) он давал
+0.2% сэмплов (26 из 13864), и класс не выучивался ни в одном прогоне. 2.5% —
+4.4% (608), миноритарный, но обучаемый. Замер, не вкусовщина.
 
 Архитектура:
   Input(30, 8) → LSTM(64) → LSTM(32) → Dense(32) → Dense(5) softmax
@@ -30,6 +34,7 @@ import pickle  # только для обратной совместимости
 import sys
 import time
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -92,6 +97,10 @@ def _verify_lstm_file(path: Path) -> bool:
 
 SEQUENCE_LENGTH = 30
 LOOKAHEAD = 7
+# Границы меток. LOW_VOL — тонкая настройка под реальное распределение волатильности
+# на D-барах мажоров: физика рынка, а не «идеал на бумаге».
+LOW_VOL_MAX_RANGE = 2.5
+HIGH_VOL_MIN_RANGE = 4.0
 N_CLASSES = 5
 N_FEATURES = 11   # 8 технических + 3 макро (BTC.D, ETH/BTC, Fear&Greed)
 
@@ -223,6 +232,77 @@ def label_distribution(labels: list[int]) -> dict[str, int]:
     return dist
 
 
+# Потолок веса класса. class_weights() даёт n/(k*count): редкий класс (LOW_VOL —
+# единицы сэмплов на 8 мажорах) получает вес ~150, и градиент пары баров тянет
+# всю модель. Ограничение сверху честнее, чем делать вид, что класс выучен.
+MAX_CLASS_WEIGHT = 10.0
+
+
+def chronological_split(ts_ms, holdout: float = 0.2, calib: float = 0.1,
+                        gap_days: int = LOOKAHEAD):
+    """Маски (train, calib, holdout) по времени — без shuffle.
+
+    Режем по уникальным ДНЯМ: у 8 символов один день = 8 сэмплов, иначе граница
+    попадает внутрь дня и train/holdout делят один бар. gap_days — purge:
+    метка смотрит LOOKAHEAD дней вперёд, и сэмпл у границы видел бы соседнюю часть.
+    """
+    ts_ms = np.asarray(ts_ms, dtype=np.int64)
+    day_ms = 86_400_000
+    days = np.unique(ts_ms // day_ms)
+    if len(days) < 10:
+        raise ValueError(f'история слишком короткая для сплита: {len(days)} дней')
+    i_tr = int(len(days) * (1 - holdout - calib))
+    i_ca = int(len(days) * (1 - holdout))
+    t0, t1 = int(days[i_tr]) * day_ms, int(days[i_ca]) * day_ms
+    gap = min(gap_days, max(1, (i_ca - i_tr) // 3)) * day_ms
+    return ts_ms < t0 - gap, (ts_ms > t0 + gap) & (ts_ms < t1 - gap), ts_ms > t1 + gap
+
+
+def macro_f1(y, pred) -> float:
+    """macro-F1 по представленным классам (отсутствующие не тянут среднее в 0)."""
+    y, pred = np.asarray(y), np.asarray(pred)
+    f1s = []
+    for c in range(len(CLASS_NAMES)):
+        tp = int(((pred == c) & (y == c)).sum())
+        fp = int(((pred == c) & (y != c)).sum())
+        fn = int(((pred != c) & (y == c)).sum())
+        if tp + fp + fn == 0:
+            continue
+        p = tp / (tp + fp) if tp + fp else 0.0
+        r = tp / (tp + fn) if tp + fn else 0.0
+        f1s.append(2 * p * r / (p + r) if p + r else 0.0)
+    return float(np.mean(f1s)) if f1s else 0.0
+
+
+def expected_calibration_error(probs, y, n_bins: int = 15) -> float:
+    """ECE: среднее |точность − уверенность| по бинам max(prob). 0 = идеально."""
+    probs = np.asarray(probs)
+    conf, pred = probs.max(axis=1), probs.argmax(axis=1)
+    correct = (pred == np.asarray(y)).astype(float)
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    total = 0.0
+    for i, (lo, hi) in enumerate(pairwise(edges)):
+        # последний бин закрыт справа: conf==1.0 иначе не попадает никуда
+        m = (conf >= lo) & ((conf <= hi) if i == n_bins - 1 else (conf < hi))
+        if m.any():
+            total += m.mean() * abs(correct[m].mean() - conf[m].mean())
+    return float(total)
+
+
+def accuracy_at_confidence(probs, y, threshold: int | None = None) -> dict:
+    """Покрытие и точность на предсказаниях с max(prob)*100 >= порога (прод-гейт)."""
+    threshold = REGIME_MIN_CONFIDENCE if threshold is None else threshold
+    probs = np.asarray(probs)
+    conf, pred, y = probs.max(axis=1) * 100, probs.argmax(axis=1), np.asarray(y)
+    mask = conf >= threshold
+    return {
+        'threshold': threshold,
+        'share': round(float(mask.mean()), 4) if len(y) else 0.0,
+        'n': int(mask.sum()),
+        'acc': round(float((pred[mask] == y[mask]).mean()), 4) if mask.any() else None,
+    }
+
+
 # ── Макро-признаки (Фаза 5.4) ─────────────────────────────────
 
 def _fetch_btc_dominance() -> float | None:
@@ -347,9 +427,9 @@ def _label_regime(closes, highs, lows, start_idx, lookahead=LOOKAHEAD):
         return 'TRENDING_UP'
     elif total_return < -5.0:
         return 'TRENDING_DOWN'
-    elif avg_range > 4.0:
+    elif avg_range > HIGH_VOL_MIN_RANGE:
         return 'HIGH_VOL'
-    elif avg_range < 1.5:
+    elif avg_range < LOW_VOL_MAX_RANGE:
         return 'LOW_VOL'
     else:
         return 'RANGING'
@@ -393,7 +473,7 @@ def fetch_training_data(symbols=TRAIN_SYMBOLS, days=TRAIN_DAYS):
 
     all_data = []
     for sym in symbols:
-        closes, highs, lows, volumes = [], [], [], []
+        closes, highs, lows, volumes, times = [], [], [], [], []
         # Bybit отдаёт максимум 200 свечей за запрос
         fetched = 0
         end_ms = None
@@ -410,6 +490,7 @@ def fetch_training_data(symbols=TRAIN_SYMBOLS, days=TRAIN_DAYS):
                 break
             # candles: [timestamp, open, high, low, close, volume, turnover] — newest first
             for c in reversed(candles):
+                times.append(int(c[0]))
                 closes.append(float(c[4]))
                 highs.append(float(c[2]))
                 lows.append(float(c[3]))
@@ -420,13 +501,19 @@ def fetch_training_data(symbols=TRAIN_SYMBOLS, days=TRAIN_DAYS):
             end_ms = candles[0][0]  # временная метка последней полученной свечи
             time.sleep(0.15)  # rate limit
         if closes:
-            all_data.append({'symbol': sym, 'closes': closes, 'highs': highs, 'lows': lows, 'volumes': volumes})
+            all_data.append({'symbol': sym, 'closes': closes, 'highs': highs,
+                             'lows': lows, 'volumes': volumes, 'times': times})
     return all_data
 
 
 def build_dataset(all_data, seq_len=SEQUENCE_LENGTH):
-    """Построить датасет (X, y) из загруженных данных с макро-признаками."""
-    X_list, y_list = [], []
+    """Построить датасет (X, y, ts) из загруженных данных с макро-признаками.
+
+    ts — время последнего бара окна: без него невозможен сплит по времени
+    (прод раньше резал X по индексу, что для конкатенации по символам значит
+    «другие монеты», а не «будущее»).
+    """
+    X_list, y_list, ts_list = [], [], []
 
     # Получаем макро-признаки (одинаковы для всех сэмплов — текущие значения)
     macro = _get_macro_features()
@@ -457,14 +544,16 @@ def build_dataset(all_data, seq_len=SEQUENCE_LENGTH):
 
             X_list.append(features)
             y_list.append(CLASS_IDX[label])
+            ts_list.append(sym_data['times'][i])
 
     if not X_list:
-        return None, None
+        return None, None, None
     X = np.array(X_list, dtype=np.float32)
     y = np.array(y_list, dtype=np.int64)
+    ts = np.array(ts_list, dtype=np.int64)
     # Замена NaN/Inf
     X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
-    return X, y
+    return X, y, ts
 
 
 # ── Обучение ─────────────────────────────────────────────────
@@ -513,7 +602,7 @@ def train_model(force=False, candidate=False):
     print(f"   Символов: {len(data)}, дней: "
           + ", ".join(f"{d['symbol']}={len(d['closes'])}" for d in data))
     print("🔨 Построение датасета...")
-    X, y = build_dataset(data)
+    X, y, ts = build_dataset(data)
     if X is None:
         print("❌ Не удалось построить датасет")
         return None
@@ -529,34 +618,43 @@ def train_model(force=False, candidate=False):
         print("❌ Недостаточно классов для обучения (нужно ≥3)")
         return None
 
-    # Масштабирование
-    scaler = FeatureScaler()
-    X_scaled = scaler.fit_transform(X)
+    # Сплит по ВРЕМЕНИ (не по индексу): holdout — это будущее, а не другие монеты.
+    tr_mask, ca_mask, ho_mask = chronological_split(ts)
+    if min(tr_mask.sum(), ca_mask.sum(), ho_mask.sum()) < 20:
+        print(f"❌ Пустая часть сплита: train={tr_mask.sum()} "
+              f"calib={ca_mask.sum()} holdout={ho_mask.sum()}")
+        return None
+    print(f"📅 Сплит: train={tr_mask.sum()} calib={ca_mask.sum()} holdout={ho_mask.sum()}")
 
-    # Train/val split
-    split = int(len(X) * 0.8)
-    X_train = torch.tensor(X_scaled[:split], dtype=torch.float32)
-    y_train = torch.tensor(y[:split], dtype=torch.long)
-    X_val = torch.tensor(X_scaled[split:], dtype=torch.float32)
-    y_val = torch.tensor(y[split:], dtype=torch.long)
+    # Масштабирование — фит только на train: статистика holdout не должна
+    # протекать в обучение (раньше min/max считались по всему датасету).
+    scaler = FeatureScaler()
+    X_train = torch.tensor(scaler.fit_transform(X[tr_mask]), dtype=torch.float32)
+    y_train = torch.tensor(y[tr_mask], dtype=torch.long)
+    X_val = torch.tensor(scaler.transform(X[ca_mask]), dtype=torch.float32)
+    y_val = torch.tensor(y[ca_mask], dtype=torch.long)
+    X_ho = torch.tensor(scaler.transform(X[ho_mask]), dtype=torch.float32)
 
     # Модель
     model = LSTMModel()
     device = next(model.parameters()).device
 
-    # Class weights для дисбаланса — на том же устройстве, что и модель
-    weight_tensor = torch.tensor(class_weights(y[:split].tolist()),
-                                 dtype=torch.float32, device=device)
+    # Class weights для дисбаланса — только по train, с потолком веса
+    weight_tensor = torch.tensor(
+        np.minimum(class_weights(y[tr_mask].tolist()), MAX_CLASS_WEIGHT),
+        dtype=torch.float32, device=device)
     criterion = nn.CrossEntropyLoss(weight=weight_tensor)
     optimizer = optim.Adam(model.parameters(), lr=0.001, weight_decay=1e-4)
     scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, patience=5, factor=0.5)
 
-    # Обучение
+    # Обучение с early stop по calib-loss и возвратом лучшего состояния
     batch_size = 32
     epochs = 100
-    best_val_acc = 0
+    patience = 10
+    best = {'loss': float('inf'), 'state': None, 'epoch': 0}
+    stale = 0
 
-    print(f"\n🏋️ Обучение ({epochs} эпох)...")
+    print(f"\n🏋️ Обучение ({epochs} эпох, early stop patience={patience})...")
     for epoch in range(epochs):
         model.train()
         total_loss = 0
@@ -582,17 +680,54 @@ def train_model(force=False, candidate=False):
         with torch.no_grad():
             val_out = model(X_val)
             val_loss = criterion(val_out, y_val).item()
-            val_pred = val_out.argmax(dim=1)
-            val_acc = (val_pred == y_val).float().mean().item()
+            val_acc = (val_out.argmax(dim=1) == y_val).float().mean().item()
 
         scheduler.step(val_loss)
 
-        best_val_acc = max(best_val_acc, val_acc)
+        if val_loss < best['loss'] - 1e-5:
+            best = {'loss': val_loss, 'epoch': epoch + 1,
+                    'state': {k: v.clone() for k, v in model.state_dict().items()}}
+            stale = 0
+        else:
+            stale += 1
 
         if (epoch + 1) % 20 == 0:
             print(f"   Epoch {epoch+1:3d}: loss={total_loss/n_batches:.4f} val_acc={val_acc:.3f}")
 
-    print(f"\n✅ Обучение завершено. Best val acc: {best_val_acc:.3f}")
+        if stale >= patience:
+            print(f"   early stop на эпохе {epoch + 1}")
+            break
+
+    if best['state'] is not None:
+        model.load_state_dict(best['state'])
+    model.eval()
+    print(f"\n✅ Обучение завершено. Best epoch {best['epoch']}, calib_loss {best['loss']:.4f}")
+
+    # ── Честная оценка на holdout (модель его не видела) ──
+    with torch.no_grad():
+        probs_ho = torch.softmax(model(X_ho), dim=1).numpy()
+        probs_ca = torch.softmax(model(X_val), dim=1).numpy()
+    y_ca, y_ho = y[ca_mask], y[ho_mask]
+    ca_acc = float((probs_ca.argmax(axis=1) == y_ca).mean())
+
+    ho_pred = probs_ho.argmax(axis=1)
+    ho_acc = float((ho_pred == y_ho).mean())
+    ho_f1 = macro_f1(y_ho, ho_pred)
+    ho_ece = expected_calibration_error(probs_ho, y_ho)
+    gate = accuracy_at_confidence(probs_ho, y_ho)
+    dist_tr = label_distribution(y[tr_mask].tolist())
+    baseline = max(dist_tr.values()) / sum(dist_tr.values())
+    # Лучшая константа на самом holdout: потолок «если бы знали будущее».
+    dist_ho = label_distribution(y_ho.tolist())
+    baseline_oracle = max(dist_ho.values()) / len(y_ho)
+
+    print("\n📊 HOLDOUT")
+    print(f"   n={len(y_ho)}  baseline(train-majority)={baseline:.3f}  "
+          f"oracle(holdout-majority)={baseline_oracle:.3f}")
+    print(f"   accuracy={ho_acc:.3f}  Δ={(ho_acc - baseline) * 100:+.1f} п.п.  "
+          f"macro-F1={ho_f1:.3f}  ECE={ho_ece:.3f}  (calib acc={ca_acc:.3f})")
+    print(f"   conf>={gate['threshold']}%: {gate['share'] * 100:.1f}% holdout "
+          f"({gate['n']}), точность={gate['acc']}")
 
     # Сохранение
     os.makedirs(MODEL_DIR, exist_ok=True)
@@ -616,7 +751,21 @@ def train_model(force=False, candidate=False):
                 'eth_btc_ratio': round(macro_vals[1] / 10, 4),
                 'fear_greed': round(macro_vals[2] * 100, 0),
             },
-            'val_accuracy': round(best_val_acc, 3),
+            # val_accuracy оставлен для совместимости читателей: теперь это
+            # accuracy на ВРЕМЕННОМ holdout, а не на «других монетах».
+            'val_accuracy': round(ho_acc, 3),
+            'holdout': {
+                'n': len(y_ho),
+                'accuracy': round(ho_acc, 3),
+                'majority_baseline': round(baseline, 3),
+                'oracle_baseline': round(baseline_oracle, 3),
+                'macro_f1': round(ho_f1, 3),
+                'ece': round(ho_ece, 3),
+                'gate': gate,
+                'class_dist': dist_ho,
+            },
+            'split': {'train': int(tr_mask.sum()), 'calib': int(ca_mask.sum()),
+                      'holdout': int(ho_mask.sum())},
             'trained_at': datetime.now(UTC).isoformat(),
             'symbols': [d['symbol'] for d in data],
         }, indent=2)
@@ -624,25 +773,22 @@ def train_model(force=False, candidate=False):
     print(f"   Скейлер: {scaler_path}")
 
     metrics = {
-        'val_accuracy': float(best_val_acc),
+        'val_accuracy': ho_acc,
         'n_train': len(X_train),
         'n_val': len(X_val),
+        'n_holdout': len(y_ho),
+        'baseline': baseline,
+        'oracle_baseline': baseline_oracle,
+        'macro_f1': ho_f1,
+        'ece': ho_ece,
+        'gate': gate,
     }
 
     if candidate:
-        # Перекос выборки и базовая линия «всегда самый частый класс»:
-        # без неё val_accuracy ничего не говорит о качестве модели.
-        dist = label_distribution(y.tolist())
-        total = sum(dist.values())
-        majority = max(dist.values()) / total if total else 0.0
         print("\n📊 Кандидат — отчёт:")
-        for name, cnt in dist.items():
-            share = f"{cnt/total*100:.1f}%" if total else "n/a"
-            print(f"   {name}: {cnt} ({share})")
-        print(f"   val_accuracy: {metrics['val_accuracy']:.3f}")
-        print(f"   majority baseline: {majority:.3f} "
-              f"({max(dist.values()) if dist else 0}/{total})")
-        print(f"   бьёт baseline: {'да' if metrics['val_accuracy'] > majority else 'НЕТ'}")
+        for name, cnt in dist_ho.items():
+            print(f"   {name}: {cnt}")
+        print(f"   бьёт baseline: {'да' if ho_acc > baseline else 'НЕТ'}")
         print("   Прод-модель не тронута (кандидат не подписан HMAC).")
 
     return metrics

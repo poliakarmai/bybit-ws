@@ -86,6 +86,11 @@ REGIME_PARAMS = {
 
 _regime_cache = {'params': REGIME_PARAMS['NEUTRAL'], 'regime': 'NEUTRAL', 'conf': 50, 'ts': 0}
 REGIME_CACHE_TTL = 3600  # 1 час
+# Порог доверия к прогнозу режима — тот же, что у lstm_regime (один источник).
+try:
+    from .lstm_regime import REGIME_MIN_CONFIDENCE
+except Exception:  # torch/models недоступны — берём дефолт из той же переменной окружения
+    REGIME_MIN_CONFIDENCE = int(os.getenv('BYBIT_REGIME_MIN_CONFIDENCE', '60'))
 
 
 def _get_regime_params():
@@ -122,6 +127,11 @@ def _get_regime_params():
             log_event(f'⚠️ check_regime fallback: {e}')
 
     params = REGIME_PARAMS.get(regime, REGIME_PARAMS['NEUTRAL'])
+    # Та же политика, что у lstm_regime.apply_confidence_gate: ниже порога доверия
+    # прогноз не применяется вообще. Иначе conf=34% «TRENDING_UP» режет min_score
+    # до 15 и поднимает aggression до 1.2 — входы по мусорному прогнозу (30.11.2026).
+    if confidence < REGIME_MIN_CONFIDENCE:
+        params = REGIME_PARAMS['NEUTRAL']
     _regime_cache = {'params': params, 'regime': regime, 'conf': confidence, 'ts': now}
     return params, regime, confidence
 
@@ -643,7 +653,7 @@ def format_regime_tag(regime_name: str) -> str:
     """
     if not regime_name or regime_name == 'NEUTRAL':
         return ''
-    from .regime import REGIME_LABELS, REGIME_EMOJI
+    from .regime import REGIME_EMOJI, REGIME_LABELS
     return (f' | рынок: {REGIME_EMOJI.get(regime_name, "📊")} '
             f'{REGIME_LABELS.get(regime_name, regime_name)}')
 
