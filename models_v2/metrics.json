@@ -1,0 +1,302 @@
+{
+  "generated_at": "2026-12-01T07:14:45.326906+00:00",
+  "script": "train_regime_v2.py",
+  "data": {
+    "symbols": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "ADAUSDT",
+      "DOGEUSDT",
+      "AVAXUSDT"
+    ],
+    "days": 900,
+    "n_bars_total": 7200,
+    "label_fn": "lstm_regime._label_regime (LOOKAHEAD=7, +-5% / range 4% / 1.5%)",
+    "macro_features": {
+      "btc_dominance": 57.79,
+      "eth_btc_ratio": 0.02806,
+      "fear_greed": 12.0,
+      "caveat": "константны для всех сэмплов (прод-поведение) → информации не несут"
+    }
+  },
+  "split": {
+    "kind": "chronological, no shuffle, purge=7d",
+    "n_samples": {
+      "train": 4664,
+      "calib": 560,
+      "holdout": 1288
+    },
+    "time_range": {
+      "train": [
+        "2024-08-03",
+        "2026-03-08"
+      ],
+      "calib": [
+        "2026-03-24",
+        "2026-06-01"
+      ],
+      "holdout": [
+        "2026-06-17",
+        "2026-11-24"
+      ]
+    },
+    "class_dist": {
+      "train": {
+        "TRENDING_UP": 1242,
+        "TRENDING_DOWN": 1349,
+        "RANGING": 659,
+        "HIGH_VOL": 1412,
+        "LOW_VOL": 2
+      },
+      "calib": {
+        "TRENDING_UP": 80,
+        "TRENDING_DOWN": 113,
+        "RANGING": 241,
+        "HIGH_VOL": 126,
+        "LOW_VOL": 0
+      },
+      "holdout": {
+        "TRENDING_UP": 212,
+        "TRENDING_DOWN": 348,
+        "RANGING": 424,
+        "HIGH_VOL": 303,
+        "LOW_VOL": 1
+      }
+    }
+  },
+  "training": {
+    "seq_len": 30,
+    "n_features": 11,
+    "epochs_run": 58,
+    "batch_size": 64,
+    "lr": 0.001,
+    "class_weights": [
+      0.751,
+      0.691,
+      1.415,
+      0.661,
+      10.0
+    ],
+    "seed": 0
+  },
+  "eval": {
+    "majority_class": "HIGH_VOL",
+    "baseline_acc_train_majority": 0.2352,
+    "holdout_majority_acc_oracle": 0.3292,
+    "model_acc": 0.4488,
+    "delta_vs_baseline_pp": 21.35,
+    "delta_vs_holdout_majority_pp": 11.96,
+    "macro_f1": 0.2442,
+    "calibration": {
+      "temperature_fit_nll": 1.3744,
+      "temperature_applied": 1.3744,
+      "selection_rule": "T применяется только если ECE на calib улучшается",
+      "ece_calib_raw": 0.1618,
+      "ece_calib_tempered": 0.1158,
+      "ece_holdout_raw": 0.0594,
+      "ece_holdout_tempered": 0.0498,
+      "ece_holdout_applied": 0.0498,
+      "reliability_holdout": [
+        {
+          "bin": 0.0,
+          "n": 0,
+          "conf": null,
+          "acc": null
+        },
+        {
+          "bin": 0.1,
+          "n": 0,
+          "conf": null,
+          "acc": null
+        },
+        {
+          "bin": 0.2,
+          "n": 238,
+          "conf": 0.283,
+          "acc": 0.328
+        },
+        {
+          "bin": 0.3,
+          "n": 503,
+          "conf": 0.33,
+          "acc": 0.358
+        },
+        {
+          "bin": 0.4,
+          "n": 169,
+          "conf": 0.453,
+          "acc": 0.497
+        },
+        {
+          "bin": 0.5,
+          "n": 216,
+          "conf": 0.552,
+          "acc": 0.574
+        },
+        {
+          "bin": 0.6,
+          "n": 162,
+          "conf": 0.632,
+          "acc": 0.691
+        },
+        {
+          "bin": 0.7,
+          "n": 0,
+          "conf": null,
+          "acc": null
+        },
+        {
+          "bin": 0.8,
+          "n": 0,
+          "conf": null,
+          "acc": null
+        },
+        {
+          "bin": 0.9,
+          "n": 0,
+          "conf": null,
+          "acc": null
+        }
+      ]
+    },
+    "gate": {
+      "applied": {
+        "split": "holdout_T=1.37",
+        "thresholds": {
+          "conf>=50": {
+            "share": 0.2935,
+            "n": 378,
+            "acc": 0.6243
+          },
+          "conf>=55": {
+            "share": 0.2205,
+            "n": 284,
+            "acc": 0.6549
+          },
+          "conf>=60": {
+            "share": 0.1258,
+            "n": 162,
+            "acc": 0.6914
+          },
+          "conf>=70": {
+            "share": 0.0,
+            "n": 0,
+            "acc": null
+          }
+        },
+        "max_conf_pct_quantiles": {
+          "p50": 33.89,
+          "p90": 61.14,
+          "p99": 66.7,
+          "max": 69.79
+        }
+      },
+      "raw_T1": {
+        "split": "holdout_T=1.00",
+        "thresholds": {
+          "conf>=50": {
+            "share": 0.396,
+            "n": 510,
+            "acc": 0.6
+          },
+          "conf>=55": {
+            "share": 0.3548,
+            "n": 457,
+            "acc": 0.6105
+          },
+          "conf>=60": {
+            "share": 0.2981,
+            "n": 384,
+            "acc": 0.625
+          },
+          "conf>=70": {
+            "share": 0.1747,
+            "n": 225,
+            "acc": 0.68
+          }
+        },
+        "max_conf_pct_quantiles": {
+          "p50": 37.09,
+          "p90": 74.39,
+          "p99": 80.24,
+          "max": 82.97
+        }
+      },
+      "calib": {
+        "split": "calib_T=1.37",
+        "thresholds": {
+          "conf>=50": {
+            "share": 0.4464,
+            "n": 250,
+            "acc": 0.536
+          },
+          "conf>=55": {
+            "share": 0.3036,
+            "n": 170,
+            "acc": 0.5824
+          },
+          "conf>=60": {
+            "share": 0.1625,
+            "n": 91,
+            "acc": 0.7033
+          },
+          "conf>=70": {
+            "share": 0.0,
+            "n": 0,
+            "acc": null
+          }
+        },
+        "max_conf_pct_quantiles": {
+          "p50": 48.13,
+          "p90": 61.77,
+          "p99": 66.59,
+          "max": 68.17
+        }
+      }
+    },
+    "holdout_nonoverlap": {
+      "n": 184,
+      "acc": 0.4783,
+      "share_conf>=60": 0.125,
+      "acc_conf>=60": 0.7391
+    },
+    "per_class_holdout": {
+      "TRENDING_UP": {
+        "n": 212,
+        "recall": 0.061,
+        "predicted": 51
+      },
+      "TRENDING_DOWN": {
+        "n": 348,
+        "recall": 0.0,
+        "predicted": 6
+      },
+      "RANGING": {
+        "n": 424,
+        "recall": 0.892,
+        "predicted": 764
+      },
+      "HIGH_VOL": {
+        "n": 303,
+        "recall": 0.617,
+        "predicted": 467
+      },
+      "LOW_VOL": {
+        "n": 1,
+        "recall": 0.0,
+        "predicted": 0
+      }
+    }
+  },
+  "verdict": {
+    "beats_majority_baseline": true,
+    "delta_pp": 21.35,
+    "acc_at_gate_60": 0.6914,
+    "share_at_gate_60": 0.1258,
+    "promote": false,
+    "reason": "промоушен не запрашивался; гейт conf>=60% покрывает только 12.6% holdout"
+  }
+}

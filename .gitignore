@@ -46,3 +46,8 @@ state.db
 .claude/
 .mcp.json
 .hypothesis/
+
+# LSTM regime v2 — кандидат: модели и кэш свечей пересобираются скриптом
+models_v2/*.pt
+models_v2/*scaler*.json
+models_v2/klines_cache/
