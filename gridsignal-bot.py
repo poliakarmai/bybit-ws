@@ -40,6 +40,12 @@ from telegram.ext import (
     PreCheckoutQueryHandler,
     filters,
 )
+from telegram.error import BadRequest, Forbidden
+
+# PTB declares BadRequest as a NetworkError subclass, so a permanent per-chat failure
+# ("chat not found", "bot was blocked") looked like a transient network blip and was
+# swallowed — the alert then retried every 2 minutes forever (#gridsignal 03.12.2026).
+PERMANENT_TG_ERRORS = (BadRequest, Forbidden)
 
 SCANNER_SCRIPT = os.path.expanduser('~/.local/bin/gridsignal_scanner.py')
 DB_PATH = os.path.expanduser('~/.local/share/gridsignal-bot/users.db')
@@ -1602,14 +1608,19 @@ print(f"{{price}}\\n{{lower}}\\n{{pos}}")
 
         if triggered:
             entry = lower_bb * 0.97
-            await context.bot.send_message(
-                chat_id=user_id,
-                text=f"🔔 **{symbol}** — алерт!\n"
-                     f"{trigger_msg}"
-                     f"Цена: `${price:.4f}` · Lower: `${lower_bb:.4f}`\n"
-                     f"BB: {bb_pos:.0f}% · Вход: `${entry:.4f}`\n\n"
-                     f"⚡ `/scan` — проверить рынок"
-            )
+            try:
+                await context.bot.send_message(
+                    chat_id=user_id,
+                    text=f"🔔 **{symbol}** — алерт!\n"
+                         f"{trigger_msg}"
+                         f"Цена: `${price:.4f}` · Lower: `${lower_bb:.4f}`\n"
+                         f"BB: {bb_pos:.0f}% · Вход: `${entry:.4f}`\n\n"
+                         f"⚡ `/scan` — проверить рынок"
+                )
+            except PERMANENT_TG_ERRORS as e:
+                # Чат недоступен навсегда (удалён/бот заблокирован) — снять алерт, иначе он
+                # долбит каждые 2 минуты и жжёт квоту Telegram.
+                print(f"[GridSignal] ⚠️ алерт {symbol} для {user_id} отключён: {e}", flush=True)
             conn.execute('UPDATE alerts SET active=0 WHERE user_id=? AND symbol=?', (user_id, symbol))
             conn.commit()
 
@@ -2672,6 +2683,11 @@ def main():
         import httpx
         from telegram.error import NetworkError, TimedOut
         err = context.error
+        if isinstance(err, PERMANENT_TG_ERRORS):
+            # BadRequest/Forbidden — конфиг или доступ, ретрай не поможет. Печатаем текст:
+            # без него «transient BadRequest» ровно ничего не говорит (#gridsignal 03.12.2026).
+            print(f"[GridSignal] ❌ ошибка Telegram (постоянная): {type(err).__name__}: {err}", flush=True)
+            return
         transient = (
             NetworkError, TimedOut,
             httpx.ReadError, httpx.ConnectError, httpx.ConnectTimeout,
