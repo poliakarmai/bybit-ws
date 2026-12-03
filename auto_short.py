@@ -605,15 +605,9 @@ def check_auto_short(positions):
             except Exception as e:
                 log_event(f'⚠️ auto_short non-critical: {e}')
 
-            # ── Orderbook imbalance filter (27.06) ──
-            try:
-                from .orderbook_filter import should_enter_by_imbalance
-                ob_ok, ob_reason = should_enter_by_imbalance(sym, 'Sell')
-                if not ob_ok:
-                    log_event(f'📊 OB BLOCK {sym}: {ob_reason}')
-                    continue
-            except Exception as e:
-                log_event(f'⚠️ auto_short non-critical: {e}')
+            # Orderbook imbalance filter для SHORT убран 03.12: counterfactual-валидация
+            # (597 эпизодов) не нашла эджа (PF 0.8, градиента по imbalance нет) — порог 0.45
+            # был шумом, а не сигналом. LONG-фильтр в auto_entry оставлен (эдж подтверждён).
 
             # ── Volume confirmation filter (28.06) ──
             try:
