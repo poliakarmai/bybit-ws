@@ -223,7 +223,7 @@ if __name__ == "__main__":
     if args.symbol is None or args.symbol == "all":
         AUTO_ENTRY_WATCH = [
             'BTCUSDT','ETHUSDT','SOLUSDT','LTCUSDT','XRPUSDT','ADAUSDT','DOGEUSDT',
-            'HYPEUSDT','NEARUSDT','SUIUSDT','TONUSDT','WLDUSDT','LINKUSDT',
+            'HYPEUSDT','NEARUSDT','SUIUSDT','GRAMUSDT','WLDUSDT','LINKUSDT',
             'AAVEUSDT','AVAXUSDT','DOTUSDT','INJUSDT','ONDOUSDT','ARBUSDT',
             'ENAUSDT','FETUSDT','APTUSDT','ATOMUSDT','RUNUSDT',
         ]

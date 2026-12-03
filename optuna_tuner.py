@@ -47,7 +47,7 @@ BYBIT_CLI = HOME / '.local' / 'bin' / 'bybit'
 # ── Дефолтный список тикеров для оптимизации ─────────────────────────────────
 AUTO_ENTRY_WATCH = [
     'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'LTCUSDT', 'XRPUSDT', 'ADAUSDT', 'DOGEUSDT',
-    'HYPEUSDT', 'NEARUSDT', 'SUIUSDT', 'TONUSDT', 'WLDUSDT', 'LINKUSDT',
+    'HYPEUSDT', 'NEARUSDT', 'SUIUSDT', 'GRAMUSDT', 'WLDUSDT', 'LINKUSDT',
     'AAVEUSDT', 'AVAXUSDT', 'DOTUSDT', 'INJUSDT', 'ONDOUSDT', 'ARBUSDT',
     'ENAUSDT', 'FETUSDT', 'APTUSDT', 'ATOMUSDT', 'RUNEUSDT',
 ]

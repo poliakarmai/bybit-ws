@@ -541,7 +541,7 @@ _world_cache_ts = {}        # {symbol: float (time.time())}
 # Default watch list — mirrors AUTO_ENTRY_WATCH in auto_entry.py
 _WORLD_CACHE_SYMBOLS = [
     'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'LTCUSDT', 'XRPUSDT', 'ADAUSDT', 'DOGEUSDT',
-    'HYPEUSDT', 'NEARUSDT', 'SUIUSDT', 'TONUSDT', 'WLDUSDT', 'LINKUSDT',
+    'HYPEUSDT', 'NEARUSDT', 'SUIUSDT', 'GRAMUSDT', 'WLDUSDT', 'LINKUSDT',
 ]
 _CACHE_TTL = 3600  # 1 hour
 

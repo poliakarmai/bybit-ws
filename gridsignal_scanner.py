@@ -26,7 +26,7 @@ TIER_MAP = {
     'ARBUSDT': 'B', 'OPUSDT': 'B', 'AAVEUSDT': 'B', 'INJUSDT': 'B',
     'ONDOUSDT': 'B', 'ENAUSDT': 'B', 'FETUSDT': 'B', 'WLDUSDT': 'B',
     'ATOMUSDT': 'B', 'ALGOUSDT': 'B', 'RUNEUSDT': 'B',
-    'ACHUSDT': 'C', 'ASTERUSDT': 'C', 'TONUSDT': 'C', 'HYPEUSDT': 'C',
+    'ACHUSDT': 'C', 'ASTERUSDT': 'C', 'GRAMUSDT': 'C', 'HYPEUSDT': 'C',
     'ZECUSDT': 'C', 'BCHUSDT': 'C', 'EGLDUSDT': 'C', 'VETUSDT': 'C',
     'FILUSDT': 'C', 'SANDUSDT': 'C', 'MANAUSDT': 'C', 'GALAUSDT': 'C',
     'DOGEUSDT': 'D', 'SHIBUSDT': 'D', 'PEPEUSDT': 'D',
