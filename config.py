@@ -204,6 +204,12 @@ _DEFAULT_POSITION_SIZING = {
     'score_multipliers': {8.5: 1.4, 7.5: 1.15, 6.5: 1.0, 5.5: 0.75},
 }
 
+_DEFAULT_ORDERBOOK = {
+    'imbalance_long_threshold': 0.55,            # LONG: imbalance > порога (buy pressure)
+    'imbalance_short_threshold': 0.45,           # SHORT: imbalance < порога (sell pressure)
+    'imbalance_long_threshold_downtrend': 0.45,  # LONG в даунтренде — мягче (стакан sell-heavy)
+}
+
 _DEFAULT_API = {
     'key': '${BYBIT_API_KEY}',
     'secret': '${BYBIT_API_SECRET}',
@@ -235,6 +241,7 @@ def _default_config() -> dict:
         'logging': dict(_DEFAULT_LOGGING),
         'alerts': dict(_DEFAULT_ALERTS),
         'position_sizing': dict(_DEFAULT_POSITION_SIZING),
+        'orderbook': dict(_DEFAULT_ORDERBOOK),
     }
 
 
