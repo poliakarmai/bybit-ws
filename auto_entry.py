@@ -947,6 +947,7 @@ def auto_entry_scan(positions):
                 can_enter, judge_reason = judge_should_enter(
                     symbol=sym, side='Buy', score=s['score'],
                     bb_pos=s['bb_pos'], entry_price=price,
+                    cur_price=s.get('cur', price),
                     sl_price=_est_sl,
                     funding_rate=s.get('funding', 0.0),
                     bb_lower=bb2.get('lower', 0), bb_upper=bb2.get('upper', 0),

@@ -61,6 +61,7 @@ def judge_entry(
     score: int,
     bb_pos: float,
     entry_price: float,
+    cur_price: float = 0.0,
     sl_price: float | None = None,
     tp_price: float | None = None,
     funding_rate: float = 0.0,
@@ -112,16 +113,17 @@ def judge_entry(
                     f"Being below the band is expected — do not reject for that alone.\n")
 
     signal_context = f"""Signal: {side} {symbol}
-Entry: ${entry_price:.4f}
+Current price: ${cur_price or entry_price:.4f} → BB position {bb_pos:.1f}% (0%=lower band, 50%=middle, 100%=upper band; <0 = below lower, >100 = above upper)
+Entry: ${entry_price:.4f} (limit order — for a dip-buy it sits BELOW the lower band by design)
 {sl_info}  {tp_info}
-Score: {score}/50 (BB position: {bb_pos:.0f}%)
+Score: {score}/50
 BB: lower=${bb_lower:.4f} upper=${bb_upper:.4f}
 Funding: {funding_rate*100:.4f}%
 {mtf_info}
 {band_gap}
 Analyze this trading signal. Is this a reasonable entry?
 Check:
-1. Is the signal at the BB lower half (for LONG) / upper half (for SHORT)?
+1. Is the CURRENT price near the lower band (LONG) / upper band (SHORT)? For LONG, bb_pos ≤ 25 is oversold and valid — a small positive bb_pos (e.g. 10%) is still the lower half, NOT a contradiction.
 2. Is SL wide enough (at least 2-3% from entry) and on the correct side?
 3. Is the score adequate (≥25 is decent, ≥35 is strong)?
 4. Any red flags (negative funding, extreme volatility)?

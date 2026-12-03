@@ -633,6 +633,7 @@ def check_auto_short(positions):
                 can_enter, judge_reason = judge_should_enter(
                     symbol=sym, side='Sell', score=short_score,
                     bb_pos=bb_pct, entry_price=_limit_price,
+                    cur_price=price,
                     sl_price=_est_sl,
                     funding_rate=short_sc.get('funding', 0.0) if short_sc else 0.0,
                     bb_lower=bb.get('lower', 0), bb_upper=bb.get('upper', 0),

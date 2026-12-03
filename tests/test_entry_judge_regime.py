@@ -23,3 +23,11 @@ def test_band_gap_hint_still_present():
     # dip-buy лимитка ниже BB lower — дизайн, судья не должен рубить за это вслепую
     src = (ROOT / "entry_judge.py").read_text()
     assert "do not reject for that alone" in src
+
+
+def test_prompt_clarifies_bb_pos_convention():
+    # bb_pos 0-100 (0=lower band). Без конвенции судья читал «+10%»/«-2%» как «не нижняя
+    # половина» и слал «BB position inconsistency» — 03.12.2026 (counterfactual-валидация).
+    src = (ROOT / "entry_judge.py").read_text()
+    assert "0%=lower band" in src
+    assert "Current price:" in src
