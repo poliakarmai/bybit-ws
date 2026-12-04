@@ -198,6 +198,12 @@ def verify_state_consistency() -> dict:
     return {"ok": len(issues) == 0, "issues": issues}
 
 
+# Коды интервалов Bybit kline. Имена из API (/scan, MCP) — '4h','1h','15m','5m';
+# биржа такие строки принимает с retCode 0, но отдаёт ПУСТОЙ список свечей →
+# BB не считается → /scan на 4h/1h/15m/5m всегда возвращал [].
+_BYBIT_KLINE_INTERVAL = {'4h': '240', '1h': '60', '15m': '15', '5m': '5', 'D': 'D', 'W': 'W'}
+
+
 def _get_bb_for_symbol(symbol: str, interval: str = 'D') -> dict | None:
     """Вычисляет BB(20,2) и RSI(14) для символа. Кеш 24ч, keyed по interval."""
     now = time.time()
@@ -209,7 +215,8 @@ def _get_bb_for_symbol(symbol: str, interval: str = 'D') -> dict | None:
     try:
         url = (
             f"https://api.bybit.com/v5/market/kline?"
-            f"category=linear&symbol={symbol}&interval={interval}&limit=50"
+            f"category=linear&symbol={symbol}"
+            f"&interval={_BYBIT_KLINE_INTERVAL.get(interval, interval)}&limit=50"
         )
         req = urllib.request.Request(url, headers={"User-Agent": "bybit-ws-rpc/1.0"})
         with urllib.request.urlopen(req, timeout=10) as resp:
