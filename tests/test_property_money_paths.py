@@ -14,13 +14,14 @@ import uuid
 from pathlib import Path
 
 import pytest
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault('BYBIT_LOG_SILENT', '1')
 
-from file_utils import safe_json_write  # noqa: E402
-from state_db import StateDB  # noqa: E402
+from file_utils import safe_json_write
+from state_db import StateDB
 
 rpc = pytest.importorskip('bybit_ws.rpc')
 
@@ -90,7 +91,12 @@ def test_calc_qty_invariants(monkeypatch, balance, risk_pct, leverage,
         return {'result': {'list': [{'lotSizeFilter': {
             'minOrderQty': str(min_qty), 'qtyStep': str(qty_step)}}]}}
 
-    monkeypatch.setattr(rpc, '_bybit_api', fake_api)
+    # Патчим объект, который реально дереференсит хендлер: `_rt` из globals метода,
+    # а не имя в пакете. Если пакет по пути был импортирован дважды (тесты, чистящие
+    # sys.modules), патч по `bybit_ws.rpc_transport` промахивается — хендлер уходит
+    # в настоящий API и тест висит на сети вместо мгновенного фейка.
+    tr = rpc.RpcTradeMixin._handle_calc_qty.__globals__['_rt']
+    monkeypatch.setattr(tr, '_bybit_api', fake_api)
     h = _FakeHandler()
     rpc.RPCHandler._handle_calc_qty(h, {
         'symbol': 'XRPUSDT', 'risk_pct': risk_pct,

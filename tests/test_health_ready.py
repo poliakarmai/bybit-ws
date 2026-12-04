@@ -11,7 +11,7 @@ import os
 import sys
 
 os.environ['BYBIT_LOG_SILENT'] = '1'
-sys.path.insert(0, '/home/openclaw')
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root: пакет bybit_ws
 
 import pytest
 
@@ -48,8 +48,9 @@ class _FakeHandler:
 def env(tmp_path, monkeypatch):
     rpc = pytest.importorskip('bybit_ws.rpc')
     rm = pytest.importorskip('bybit_ws.risk_manager')
+    rt = pytest.importorskip('bybit_ws.rpc_transport')
     # Свой DATA_DIR: health.txt из боевого каталога не должен влиять на alive.
-    monkeypatch.setattr(rpc, 'DATA_DIR', tmp_path)
+    monkeypatch.setattr(rt, 'DATA_DIR', tmp_path)
     monkeypatch.setitem(rpc.rpc_state, 'paused', False)
     monkeypatch.setattr(rm, 'is_circuit_breaker_active', lambda: False)
     return rpc, rm

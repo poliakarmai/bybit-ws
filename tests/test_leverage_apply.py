@@ -9,12 +9,12 @@ import sys
 import types
 
 os.environ['BYBIT_LOG_SILENT'] = '1'
-sys.path.insert(0, '/home/openclaw')  # bybit_ws -> ~/bybit-ws
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root: пакет bybit_ws
 
 from bybit_ws import (
     api,
     auto_entry,
-    rpc,
+    rpc_transport,
 )
 
 
@@ -109,20 +109,20 @@ def test_leverage_match_no_alert(monkeypatch):
 def test_manual_enter_without_leverage_imposes_nothing(monkeypatch):
     """(в) ручной /enter без явного плеча НЕ шлёт set-leverage (даже если в конфиге 3)."""
     calls = []
-    monkeypatch.setattr(rpc, '_api_call',
+    monkeypatch.setattr(rpc_transport, '_api_call',
                         lambda m, p, b=None: calls.append((m, p, b)) or {'retCode': 0})
 
-    assert rpc._apply_manual_leverage('XRPUSDT', None) is None
+    assert rpc_transport._apply_manual_leverage('XRPUSDT', None) is None
     assert calls == [], 'ручной путь не должен трогать плечо'
 
 
 def test_manual_enter_uses_explicit_leverage(monkeypatch):
     """Ручной /enter с явным плечом Алексея: ставим ровно его, без капов."""
     calls = []
-    monkeypatch.setattr(rpc, '_api_call',
+    monkeypatch.setattr(rpc_transport, '_api_call',
                         lambda m, p, b=None: calls.append((m, p, b)) or {'retCode': 0})
 
-    assert rpc._apply_manual_leverage('XRPUSDT', 25) == 25
+    assert rpc_transport._apply_manual_leverage('XRPUSDT', 25) == 25
     assert calls[0][0:2] == ('POST', '/v5/position/set-leverage')
     assert calls[0][2]['buyLeverage'] == '25'
 
@@ -133,7 +133,7 @@ def test_manual_entry_marks_position_exactly_once():
     Два вызова (первый с note+auto_sltp, второй с leverage) перезаписывали друг друга —
     позиция теряла auto_sltp=True и заметку, т.е. оставалась без авто-SL/TP.
     """
-    src = open(os.path.join(os.path.dirname(__file__), '..', 'rpc.py'), encoding='utf-8').read()  # noqa: SIM115
+    src = open(os.path.join(os.path.dirname(__file__), '..', 'rpc_trade.py'), encoding='utf-8').read()  # noqa: SIM115
     hits = [m.start() for m in re.finditer(r'mark_manual_position\(', src)]
     assert len(hits) == 1, f'mark_manual_position вызывается {len(hits)} раз'
     call = ' '.join(src[hits[0]:hits[0] + 200].split())

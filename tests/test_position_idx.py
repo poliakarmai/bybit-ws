@@ -16,12 +16,16 @@ from typing import Any
 os.environ['BYBIT_LOG_SILENT'] = '1'
 
 # bybit_ws -> bybit-ws symlink в /home/openclaw.
-sys.path.insert(0, '/home/openclaw')
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root: пакет bybit_ws
 
 
 class _NoDB:
     def save_pump_state(self, *a, **k):
         pass
+
+
+_SAVED_MODULES = {name: sys.modules.get(name)
+                  for name in ('bybit_ws.api', 'bybit_ws.state_db')}
 
 
 def _install_stubs():
@@ -46,8 +50,14 @@ pump_detect: Any = importlib.import_module('bybit_ws.pump_detect')
 # Держать их в sys.modules нельзя: другие тесты в той же сессии pytest получат фейковый
 # bybit_ws.state_db и упадут на импорте реального StateDB. pump_detect уже держит ссылки
 # на объекты заглушек, поэтому pop для него безвреден.
-for _stub_name in ('bybit_ws.api', 'bybit_ws.state_db'):
-    sys.modules.pop(_stub_name, None)
+# Возвращаем ИМЕННО те модули, что были до заглушек. `pop` без восстановления удалял
+# уже импортированный боевой модуль: следующий `from .api import bybit` создавал вторую
+# копию, и модули, импортированные раньше, держали ссылки на первую (двойной bybit_ws).
+for _stub_name, _orig in _SAVED_MODULES.items():
+    if _orig is None:
+        sys.modules.pop(_stub_name, None)
+    else:
+        sys.modules[_stub_name] = _orig
 
 
 class FakeBybit:

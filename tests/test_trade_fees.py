@@ -13,7 +13,7 @@ import sqlite3
 import sys
 import tempfile
 
-sys.path.insert(0, '/home/openclaw')
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root: пакет bybit_ws
 
 from bybit_ws.state_db import StateDB
 

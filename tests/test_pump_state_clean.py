@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 os.environ['BYBIT_LOG_SILENT'] = '1'
-sys.path.insert(0, '/home/openclaw')
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root: пакет bybit_ws
 
 
 from bybit_ws.main_async import _clean_pump_state

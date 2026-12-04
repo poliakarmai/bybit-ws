@@ -6,6 +6,17 @@
 Процесс ревью и полные отчёты аудитов ведутся вне репозитория (публичный репо —
 только код и продуктовые доки). Здесь — задачи и критерии приёмки.
 
+## ✅ Сделано 2026-12-04 (распил `rpc.py`: 2074 → 118 строк)
+
+| Что | Факт |
+|---|---|
+| Модули | `rpc_transport.py` (константы, `_json_response`/`_error`, REST-обёртки, BB-кеш, `verify_state_consistency`, `_get_bb_for_symbol`, `_risk_limits`, `_hedge_idx`), `rpc_state.py` (`rpc_state`, `update_health`, `_guard_paused` — вынесены, чтобы не было циклического импорта), `rpc_auth.py` (JWT, rate limit, `do_GET`/`do_POST`), `rpc_read.py` (20 GET-эндпоинтов), `rpc_trade.py` (`scan`, `enter`, `close`, `move_sl`, `set_tp`, `kill_switch`), `rpc_admin.py` (pause/resume, logs, config, токены, ML-toggle) |
+| `rpc.py` | Только docstring, импорты, WS-сервер, `RPCHandler(RpcAuthMixin, RpcReadMixin, RpcTradeMixin, RpcAdminMixin, BaseHTTPRequestHandler)`, `start_rpc_server`. Все **36** `_handle_*` на месте — сверено с исходным списком |
+| Тела методов | Перенесены вербатим по AST-границам; импорты в каждом модуле собраны symtable-анализом (глобальные ссылки − собственные определения), поэтому ruff чист без «весь блок целиком» |
+| Швы для monkeypatch | Хелперы в миксинах вызываются через `_rt.` (`from . import rpc_transport as _rt`). Патч копии имени ломался бы: тесты переведены на `rpc_transport.*` (`_api_call`, `_get_auth_token`, `_bybit_api`, `DATA_DIR`), тесты по исходнику — на `rpc_auth.py`/`rpc_read.py`/`rpc_trade.py` |
+| Побочные находки | Убран дубль `_BB_CACHE_LOCK` (пересоздавался после `_load_bb_cache`); при вырезании по `node.lineno` терялись `@classmethod` и атрибуты класса `_OLD_TOKENS`/`_JWT_SECRET` — ловились тестами auth |
+| Тесты | 35 файлов больше не полагаются на `sys.path.insert(0, '/home/openclaw')`: этот путь резолвил `bybit_ws` в КОРЕНЬ репо (там тоже `__init__.py`), а не в пакет → `ModuleNotFoundError: bybit_ws.universe` при одиночном прогоне. Теперь путь = корень репо, пакет резолвится однозначно |
+
 ## ✅ Сделано 2026-12-04 (инверсия BB-grid: пробой вместо отскока — не эдж)
 
 | Что | Факт |
@@ -60,7 +71,7 @@
 
 | Задача | Что | Файлы (LOC, 12.11) | Риск |
 |---|---|---|---|
-| Распилить монолиты | Разбить >1000 строк по зонам ответственности | `rpc.py` (2079), `main_async.py` (1373), `risk_manager.py` (1204), `auto_entry.py` (1137), `auto_short.py` (1047) | высокий — живой цикл, отдельными коммитами + canary |
+| Распилить монолиты | Разбить >1000 строк по зонам ответственности | `rpc.py` — **сделано 04.12** (2074 → 118 + 6 модулей); осталось `main_async.py` (1373), `risk_manager.py` (1204), `auto_entry.py` (1137), `auto_short.py` (1047) | высокий — живой цикл, отдельными коммитами + canary |
 | Сузить `except` | **456** `except Exception` (bare `except:` — 0) → точечные в критическом пути (вход/закрытие/SL). Из них 85 — `except Exception: pass`, самый опасный класс: так два месяца жил `ImportError: sync_db` | весь репо (BLE001/S110 — осознанный контракт в `ruff.toml`) | средний — не убить 30-с цикл |
 
 ## → 10 (структура): симлинки + полная типизация

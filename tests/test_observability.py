@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-sys.path.insert(0, '/home/openclaw')
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root: пакет bybit_ws
 
 import bybit_ws.entry_judge as ej
 from bybit_ws.state_db import StateDB
@@ -101,7 +101,7 @@ def test_metrics_endpoint_exposes_judge_series():
     """/metrics обязан печатать серии судьи — иначе счётчики некуда читать."""
     import inspect
 
-    from bybit_ws import rpc
+    from bybit_ws import rpc_read as rpc  # /metrics после распила rpc.py живёт здесь
     src = inspect.getsource(rpc)
     for series in ('bybit_ws_judge_calls',
                    'bybit_ws_judge_verdicts_total',

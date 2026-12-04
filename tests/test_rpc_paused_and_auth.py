@@ -19,11 +19,12 @@ import sys
 os.environ['BYBIT_LOG_SILENT'] = '1'
 
 # bybit_ws -> bybit-ws symlink в /home/openclaw.
-sys.path.insert(0, '/home/openclaw')
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root: пакет bybit_ws
 
 import pytest
 
 rpc = pytest.importorskip('bybit_ws.rpc')
+transport = pytest.importorskip('bybit_ws.rpc_transport')
 
 TOKEN = 'a1b2c3d4-test-token-uuid'
 
@@ -63,7 +64,7 @@ def _restore_state():
 
 @pytest.fixture()
 def token(monkeypatch):
-    monkeypatch.setattr(rpc, '_get_auth_token', lambda: TOKEN)
+    monkeypatch.setattr(transport, '_get_auth_token', lambda: TOKEN)
     return TOKEN
 
 
@@ -84,8 +85,8 @@ def test_enter_409_when_paused(monkeypatch):
     """После kill switch /enter отбивается 409 и до биржи не доходит."""
     rpc.rpc_state.update({'paused': True, 'paused_reason': 'kill_switch activated'})
     touched = []
-    monkeypatch.setattr(rpc, '_get_position', lambda s: touched.append(('position', s)))
-    monkeypatch.setattr(rpc, '_api_call', lambda *a, **k: touched.append(('api', a)))
+    monkeypatch.setattr(transport, '_get_position', lambda s: touched.append(('position', s)))
+    monkeypatch.setattr(transport, '_api_call', lambda *a, **k: touched.append(('api', a)))
 
     h = _FakeHandler()
     rpc.RPCHandler._handle_enter(h, {'symbol': 'XRPUSDT', 'side': 'Buy', 'qty': 10, 'confirm': True})
@@ -116,7 +117,7 @@ def test_auth_rejects_missing_or_empty_token(token):
 
 
 def test_auth_rejects_when_server_token_missing(monkeypatch):
-    monkeypatch.setattr(rpc, '_get_auth_token', lambda: '')
+    monkeypatch.setattr(transport, '_get_auth_token', lambda: '')
     assert _auth_handler({'Authorization': 'Bearer ' + TOKEN})._check_auth() is False
 
 

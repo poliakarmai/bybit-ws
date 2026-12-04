@@ -10,7 +10,7 @@ from __future__ import annotations
 import ast
 import pathlib
 
-RPC = pathlib.Path(__file__).resolve().parent.parent / "rpc.py"
+RPC = pathlib.Path(__file__).resolve().parent.parent / "rpc_auth.py"  # do_GET/do_POST после распила
 
 
 def _route_paths(func_name: str) -> list[str]:

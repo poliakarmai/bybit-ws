@@ -9,7 +9,7 @@ taker-ом (0.055% вместо 0.02%) — тест это ловит по ис�
 import os
 import sys
 
-sys.path.insert(0, '/home/openclaw')
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root: пакет bybit_ws
 sys.path.insert(0, '/home/openclaw/bybit-ws')
 
 from pathlib import Path

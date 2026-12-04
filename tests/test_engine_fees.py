@@ -8,12 +8,13 @@
 Запуск:
     cd /home/openclaw/bybit-ws && python3 -m pytest tests/test_engine_fees.py -q
 """
+import os
 import sqlite3
 import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, '/home/openclaw')
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root: пакет bybit_ws
 
 from bybit_ws.experiments.engine import (
     build_manifest,

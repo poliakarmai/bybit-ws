@@ -5,11 +5,12 @@ for -: 'list' and 'list'. Весь world-model SHORT-скоринг молча �
 Проверяем только приведение на входе (без сети и без torch).
 Запуск: cd /home/openclaw/bybit-ws && python3 -m pytest tests/test_world_model_scaler.py -q
 """
+import os
 import sys
 
 import numpy as np
 
-sys.path.insert(0, '/home/openclaw')
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root: пакет bybit_ws
 
 from bybit_ws import lstm_world_model as wm
 

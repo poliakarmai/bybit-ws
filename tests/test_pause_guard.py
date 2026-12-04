@@ -25,7 +25,7 @@ from pathlib import Path
 os.environ['BYBIT_LOG_SILENT'] = '1'
 
 # bybit_ws -> bybit-ws symlink в /home/openclaw.
-sys.path.insert(0, '/home/openclaw')
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root: пакет bybit_ws
 
 import pytest
 

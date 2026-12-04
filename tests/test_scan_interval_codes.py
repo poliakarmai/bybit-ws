@@ -12,7 +12,7 @@ import urllib.request
 
 import pytest
 
-from bybit_ws import rpc
+from bybit_ws import rpc_transport as rpc
 
 
 class _Resp:
