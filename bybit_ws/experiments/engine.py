@@ -349,6 +349,11 @@ def simulate(klines: list[dict], symbol: str, initial_balance: float,
             equity_curve.append(exchange.equity)
             continue
 
+        # Инверсия сигнала (эксперимент «пробой вместо отскока»): те же моменты
+        # входа и тот же порог min_score, сторона меняется на противоположную.
+        if params.get("invert"):
+            best_side = "Sell" if best_side == "Buy" else "Buy"
+
         entry = k["close"]
         atr = calc_atr(klines, i)
         risk_amount = exchange.balance * (risk_pct / 100)
