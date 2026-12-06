@@ -747,9 +747,21 @@ def auto_entry_scan(positions):
 
     scored.sort(key=lambda x: x['score'], reverse=True)
 
+    # ── Режим-гейт (06.12.2026): в TRENDING_DOWN не входим в LONG.
+    # Бэктест regime-routing (4H, engine.simulate): лонги в медвежьем окне
+    # WR 20% / -94%, шорты WR 60-75% / +86%. Живой auto_entry — long-only,
+    # поэтому здесь жёсткий блок лонгов в нисходящем режиме (ловля ножей).
+    # Fail-open: режим не опознан → гейт не мешает. Лог — один раз на скан.
+    _block_longs = regime_name == 'TRENDING_DOWN'
+    if _block_longs and scored:
+        log_event(f'🌧 REGIME DOWN: LONG-входы заблокированы для {len(scored)} '
+                  f'кандидатов (falling knife)')
+
     for s in scored:
         try:
             sym = s['symbol']
+            if _block_longs:
+                continue
 
             # ── v4: Streak check — блокируем вход при серии лосей ──
             try:
@@ -1074,6 +1086,10 @@ def auto_entry_scan(positions):
                         entry_price=price, size=qty,
                         bb_pct=s.get('bb_pos'), rsi=s.get('rsi'),
                         entry_reason=entry_reason,
+                        score=s.get('score'),
+                        regime=regime_name,
+                        funding=s.get('funding'),
+                        confluence=(s.get('mtf') or {}).get('confluence'),
                     )
                     # Persist diagnostics for retrieval when trade closes
                     sync_db.save_entry_diagnostic(

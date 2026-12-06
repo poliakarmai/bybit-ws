@@ -396,6 +396,19 @@ def check_auto_short(positions):
         log_event('🚫 REGIME_AUTO: SHORT отключён по режиму рынка')
         return []
 
+    # ── Режим-гейт (06.12.2026): в TRENDING_UP не шортим.
+    # Бэктест regime-routing (4H): шорты в бычьем окне WR 25% / -155%,
+    # в медвежьем +86%. Зеркало LONG-гейта в auto_entry (блок при TRENDING_DOWN).
+    # Fail-open: режим не опознан → гейт не мешает.
+    try:
+        from .auto_entry import _get_regime_params
+        _regime_name = _get_regime_params()[1]
+    except Exception:
+        _regime_name = None
+    if _regime_name == 'TRENDING_UP':
+        log_event('☀️ REGIME UP: SHORT-входы заблокированы (шорт в бычьем рынке = -155%)')
+        return []
+
     ONE_WAY = _get_one_way(cfg)
     TIER_AB = _get_tier_ab(cfg)
     BANNED = set(cfg.risk.get('banned_symbols', []))
@@ -713,14 +726,29 @@ def check_auto_short(positions):
                 from bybit_ws.state_db import db as sync_db
 
                 from .auto_entry import _calc_rsi as _calc_rsi_tel
+                _rsi_tel = _calc_rsi_tel(sym)
+                _reason = ('junk' if is_junk else 'tier_ab')
+                _funding = (short_sc or {}).get('funding')
+                _confluence = mtf_conf.get('confluence') if isinstance(mtf_conf, dict) else None
                 sync_db.save_entry_diagnostic(
                     sym, 'Sell',
                     bb_pct=round(bb_pct, 1),
-                    rsi=_calc_rsi_tel(sym),
-                    entry_reason=('junk' if is_junk else 'tier_ab'),
+                    rsi=_rsi_tel,
+                    entry_reason=_reason,
                     score=short_score,
-                    funding=(short_sc or {}).get('funding'),
-                    confluence=mtf_conf.get('confluence') if isinstance(mtf_conf, dict) else None,
+                    regime=_regime_name,
+                    funding=_funding,
+                    confluence=_confluence,
+                )
+                # Открытая строка с телеметрией с первого дня (06.12.2026,
+                # зеркало auto_entry.record_entry): score/regime раньше были NULL.
+                sync_db.record_entry(
+                    symbol=sym, side='Sell', strategy='auto_short',
+                    entry_price=price, size=qty,
+                    bb_pct=round(bb_pct, 1), rsi=_rsi_tel,
+                    entry_reason=_reason,
+                    score=short_score, regime=_regime_name,
+                    funding=_funding, confluence=_confluence,
                 )
             except Exception as e:
                 log_event(f'⚠️ auto_short non-critical: {e}')

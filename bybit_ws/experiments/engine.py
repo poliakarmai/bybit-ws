@@ -349,6 +349,34 @@ def simulate(klines: list[dict], symbol: str, initial_balance: float,
             equity_curve.append(exchange.equity)
             continue
 
+        # ── Экспериментальные гейты входа (06.12.2026): force_side + trend_filter ──
+        fs = params.get("force_side")
+        if fs:
+            sc = long_score if fs == "Buy" else short_score
+            if not (sc and sc["score"] >= min_score):
+                equity_curve.append(exchange.equity)
+                continue
+            best, best_side = sc, fs
+        tf = params.get("trend_filter")
+        if tf and best:
+            n = int(tf)
+            if len(closes) > n:
+                sma = sum(closes[-n:]) / n
+                if (best_side == "Buy" and k["close"] < sma) or \
+                   (best_side == "Sell" and k["close"] > sma):
+                    equity_curve.append(exchange.equity)
+                    continue
+
+        # Экспериментальный гейт: режим-маска, выровненная по барам klines.
+        # regime_mask = (allow_buy, allow_sell) — списки bool длиной len(klines).
+        rm = params.get("regime_mask")
+        if rm and best:
+            allow_buy, allow_sell = rm
+            ok = allow_buy[i] if best_side == "Buy" else allow_sell[i]
+            if not ok:
+                equity_curve.append(exchange.equity)
+                continue
+
         # Инверсия сигнала (эксперимент «пробой вместо отскока»): те же моменты
         # входа и тот же порог min_score, сторона меняется на противоположную.
         if params.get("invert"):

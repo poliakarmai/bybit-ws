@@ -256,18 +256,25 @@ class StateDB:
             return self.conn.execute("SELECT last_insert_rowid()").fetchone()[0]
 
     def record_entry(self, symbol, side, strategy, entry_price, size,
-                     bb_pct=None, rsi=None, entry_reason=None):
+                     bb_pct=None, rsi=None, entry_reason=None,
+                     score=None, regime=None, funding=None, confluence=None):
         """Записать контекст входа (без exit_price/pnl — позиция открыта).
 
         closed_at=None уходит в БД как NULL: раньше `closed_at or now` превращал
         открытую позицию в «закрытую сейчас» — inc_dca/inc_partial_tp ищут
         closed_at IS NULL и никогда её не находили, а статистика дня считала
         незакрытую сделку закрытой.
+
+        score/regime/funding/confluence пишутся С ПЕРВОГО ДНЯ (06.12.2026):
+        раньше в record_entry уходили только bb_pct/rsi/entry_reason, а score/regime
+        складывались отдельно в entry_diag kv — строка открытой позиции оставалась
+        с NULL, и любой анализ «дискриминации скоринга» по trade_history слепнул.
         """
         return self.add_trade(
             symbol=symbol, side=side, strategy=strategy,
             entry_price=entry_price, exit_price=0, size=size, pnl=0,
             bb_pct=bb_pct, rsi=rsi, entry_reason=entry_reason,
+            score=score, regime=regime, funding=funding, confluence=confluence,
             closed_at=None,  # ещё не закрыта
         )
 
