@@ -396,18 +396,18 @@ def check_auto_short(positions):
         log_event('🚫 REGIME_AUTO: SHORT отключён по режиму рынка')
         return []
 
-    # ── Режим-гейт (06.12.2026): в TRENDING_UP не шортим.
-    # Бэктест regime-routing (4H): шорты в бычьем окне WR 25% / -155%,
-    # в медвежьем +86%. Зеркало LONG-гейта в auto_entry (блок при TRENDING_DOWN).
-    # Fail-open: режим не опознан → гейт не мешает.
+    # ── Режим-телеметрия (06.12.2026): имя режима для record_entry. ──
     try:
         from .auto_entry import _get_regime_params
         _regime_name = _get_regime_params()[1]
     except Exception:
         _regime_name = None
-    if _regime_name == 'TRENDING_UP':
-        log_event('☀️ REGIME UP: SHORT-входы заблокированы (шорт в бычьем рынке = -155%)')
-        return []
+    # ── Режим-гейт wk10 (06.12.2026): глобальный TRENDING_UP-гейт ЗАМЕНЁН на
+    # пер-симольный weekly SMA10 (short_wk10_tight, бумага: bear +93.21% / bull
+    # +22.53% / oos +83.55%; глобальный гейт обнулял bull — short_always −60.5%).
+    # Недельный бык (посл. закрытая неделя ≥ SMA10 пред. 10 недель) → SHORT символя
+    # блока в цикле кандидатов. Жарк обходит гейт: pump-fade — отдельная рука (Z6:
+    # сделка EVAA 7× была внутри недельного быка — гейт обрезал бы лучшую сделку).
 
     ONE_WAY = _get_one_way(cfg)
     TIER_AB = _get_tier_ab(cfg)
@@ -446,6 +446,7 @@ def check_auto_short(positions):
 
     actions = []
     processed_syms = set()  # Фаза 6.8: трекинг для dry spell
+    _wk_blocked = []  # WK10-гейт: один лог на скан (урок судьи)
 
     # Получаем топ-80 тикеров
     try:
@@ -463,6 +464,22 @@ def check_auto_short(positions):
                   if t['symbol'] not in ONE_WAY
                   and t['symbol'] not in live_syms
                   and t['symbol'] not in BANNED]
+
+    # ── WK10-гейт (short_wk10_tight, валидирован на бумаге 06.12.2026) ──
+    def _weekly_uptrend(sym, n=10):
+        """Закрытие ПОСЛЕДНЕЙ ЗАКРЫТОЙ недели vs SMA(n) предыдущих n недель.
+        Bybit kline = новые первыми: [0] = текущая (незакрытая) неделя, [1] = посл. закрытая.
+        True = недельный бык → SHORT блока. Fail-open: нет истории/ошибка → None."""
+        try:
+            data = bybit('GET', f'/v5/market/kline?category=linear&symbol={sym}&interval=W&limit={n + 5}')
+            kl = (data or {}).get('result', {}).get('list') or []
+            if len(kl) < n + 2:
+                return None
+            closes = [float(row[4]) for row in kl]
+            return closes[1] >= sum(closes[2:2 + n]) / n
+        except Exception as e:
+            log_event(f'⚠️ auto_short weekly {sym}: {e}')
+            return None
 
     for t in candidates:
         if active_shorts + len(actions) >= MAX_SHORTS:
@@ -534,6 +551,11 @@ def check_auto_short(positions):
             if bb_pct < BB_SHORT_THRESHOLD:
                 log_event(f'🚫 auto_short: {sym} BB={bb_pct:.0f}% < {BB_SHORT_THRESHOLD}% — пропускаю')
                 continue
+
+        # ── WK10-гейт: недельный бык → SHORT не даём (A/B-тир; junk — pump-fade рука) ──
+        if not is_junk and _weekly_uptrend(sym):
+            _wk_blocked.append(sym)
+            continue
 
         # ── Shadow logger: фиксируем BB-кандидата + L2 imbalance (post-mortem мгновенных SL) ──
         try:
@@ -856,6 +878,11 @@ def check_auto_short(positions):
 
         except Exception as e:
             log_event(f'⚠️ Auto-SHORT {sym}: исключение — {e}')
+
+    # ── WK10-гейт: сводка (один лог на скан — урок судьи) ──
+    if _wk_blocked:
+        log_event(f'🌙 WK10: {len(_wk_blocked)} перегретых A/B-кандидатов лишились SHORT '
+                  f'(недельный бык): {", ".join(_wk_blocked[:5])}')
 
     # Фаза 6.8: Dry spell tracking — символы без входов получают штраф
     action_syms = set(actions)

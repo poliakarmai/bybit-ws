@@ -57,7 +57,7 @@ _DEFAULT_STRATEGY_SHORT = {
     'leverage': 3,
     'margin': 10,
     'entry_offset': 0.02,
-    'sl_tier_ab': 0.06,   # +6% SL для SHORT Tier A/B (04.10.2026: 10% → 6%, подтянут к TP avg_win +5.1%)
+    'sl_tier_ab': 0.03,   # +3% SL для SHORT Tier A/B (06.12.2026: 6% → 3% — short_wk10_tight на бумаге: SL 3%/2R удваивает edge, bear +93.21 vs +39.11, bull +22.53 vs +8.46)
     'sl_tier_cd': 0.05,   # +5% SL junk (04.10.2026: 7% → 5%)
     'bb_threshold': 85,
     'max_positions': 3,
