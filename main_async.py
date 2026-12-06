@@ -692,6 +692,12 @@ async def heavy_cycle_async(cfg, positions, cycle_count, orders=None):
     # Корреляции
     tasks.append(run_in_thread(check_correlation, positions))
 
+    # Перекупленность — ВНЕ gate `if positions:` (п5, 06.12.2026): при 0
+    # perp-позициях (шлак в coins) SHORT-алерты молчали с 2 дек, хотя монеты
+    # перегреты (ANT 95%, STRK 128% — прямой прогон). Сканеру positions не нужны:
+    # фильтр `sym in positions` работает и с {}.
+    ob_future = asyncio.ensure_future(check_overbought_async(positions or {}))
+
     # Пампы, перекупленность, funding — параллельно (независимые API-вызовы)
     if positions:
         # ── Авто-очистка pump_state для закрытых позиций ──
@@ -710,7 +716,6 @@ async def heavy_cycle_async(cfg, positions, cycle_count, orders=None):
 
         # Запускаем все независимые проверки параллельно (timeout 10s вместо 25s)
         pump_tasks = [
-            check_overbought_async(positions),
             run_in_thread(check_pumps, positions, timeout=10),
             run_in_thread(check_weekly_pumps, timeout=10),
             run_in_thread(check_funding_signals, positions, timeout=40),
@@ -718,15 +723,8 @@ async def heavy_cycle_async(cfg, positions, cycle_count, orders=None):
         ]
         pump_results = await asyncio.gather(*pump_tasks, return_exceptions=True)
 
-        # Разбираем результаты
-        overbought_result = pump_results[0]
-        if not isinstance(overbought_result, Exception) and overbought_result:
-            overbought_msgs, _ = overbought_result if isinstance(overbought_result, tuple) else (overbought_result, None)
-            if isinstance(overbought_msgs, list):
-                for msg in overbought_msgs:
-                    add_alert('INFO', msg)
-
-        pump_result = pump_results[1]
+        # Разбираем результаты (overbought поднят из гейта — см. ob_future выше)
+        pump_result = pump_results[0]
         if not isinstance(pump_result, Exception) and pump_result:
             pump_msgs, _ = pump_result if isinstance(pump_result, tuple) else (pump_result, None)
             if isinstance(pump_msgs, list):
@@ -734,7 +732,7 @@ async def heavy_cycle_async(cfg, positions, cycle_count, orders=None):
                     add_alert('STOP', msg)
                     send_critical_alert(msg)  # Push: 🚨 на телефон
 
-        weekly_result = pump_results[2]
+        weekly_result = pump_results[1]
         if not isinstance(weekly_result, Exception) and weekly_result:
             weekly_msgs, _ = weekly_result if isinstance(weekly_result, tuple) else (weekly_result, None)
             if isinstance(weekly_msgs, list):
@@ -743,7 +741,7 @@ async def heavy_cycle_async(cfg, positions, cycle_count, orders=None):
                     send_critical_alert(msg)  # Push: 🚨 на телефон
 
         # ── Funding Rate Momentum x10 ──
-        funding_result = pump_results[3]
+        funding_result = pump_results[2]
         if not isinstance(funding_result, Exception) and funding_result:
             try:
                 fund_alerts, fund_entries = funding_result[0] if isinstance(funding_result[0], tuple) else (funding_result[0] or [], [])
@@ -771,7 +769,7 @@ async def heavy_cycle_async(cfg, positions, cycle_count, orders=None):
         # ── Funding Rotation (информационные алерты) ──
         # check_funding_rotation работает как ДЕТЕКТОР: только алерты, без авто-
         # исполнения. execute_rotation вызывающих не имеет и не подключается здесь.
-        rot_result = pump_results[4]
+        rot_result = pump_results[3]
         if not isinstance(rot_result, Exception) and rot_result:
             try:
                 rotations = rot_result[0] if isinstance(rot_result[0], list) else (rot_result[0] or [])
@@ -830,6 +828,14 @@ async def heavy_cycle_async(cfg, positions, cycle_count, orders=None):
                     log_event(f'⚠️ scalp execute error: {e}')
         except Exception as e:
             log_event(f'⚠️ bb_scalp error: {e}\n' + traceback.format_exc())
+
+    # Разбор overbought (всегда, независимо от наличия позиций)
+    overbought_result = await ob_future
+    if not isinstance(overbought_result, Exception) and overbought_result:
+        overbought_msgs, _ = overbought_result if isinstance(overbought_result, tuple) else (overbought_result, None)
+        if isinstance(overbought_msgs, list):
+            for msg in overbought_msgs:
+                add_alert('INFO', msg)
 
     # DCA
     if not rpc_state.get("paused"):
