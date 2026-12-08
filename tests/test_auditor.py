@@ -186,13 +186,45 @@ def test_watch_repeat_in_cooldown_is_mute(env, capsys):
     assert journal(env, NOW + timedelta(hours=1))[-1]["verdict"] == "watch"
 
 
-def test_watch_other_suspected_alerts_immediately(env, capsys):
+def test_changed_situation_alerts_after_global_cooldown(env, capsys):
     assert run(env, rpc_get=rpc_with(), post=FakePost(WATCH)) == 0
     capsys.readouterr()
 
+    later = NOW + timedelta(hours=4)  # общий кулдаун на канал — 3 ч
     assert run(env, rpc_get=rpc_with(**{"/positions": POSITIONS}),
-               post=FakePost(WATCH_OTHER), now=NOW + timedelta(minutes=30)) == 0
+               post=FakePost(WATCH_OTHER), now=later) == 0
     assert capsys.readouterr().out.count("🧭") == 1
+
+
+def test_same_situation_30min_later_suppressed_by_channel_cooldown(env, capsys):
+    assert run(env, rpc_get=rpc_with(), post=FakePost(WATCH)) == 0
+    capsys.readouterr()
+
+    later = NOW + timedelta(minutes=30)
+    assert run(env, rpc_get=rpc_with(**{"/positions": POSITIONS}),
+               post=FakePost(WATCH), now=later) == 0
+    assert capsys.readouterr().out == ""
+    assert journal(env, later)[-1].get("suppressed") == "global_cooldown"
+
+
+def test_block_count_growth_does_not_change_hash(env):
+    """Счётчик одной и той же блокировки растёт каждый цикл — это CONTEXT.
+
+    Регресс с живого прогона: count входил в хеш, и аудитор звал модель
+    (и слал новый алерт) ежечасно при неизменной ситуации.
+    """
+    post = FakePost(WATCH)
+    assert run(env, rpc_get=rpc_with(), post=post) == 0
+    capsys_out_calls = len(post.calls)
+
+    log = env / "events.log"
+    log.write_text(log.read_text() + "\n".join([
+        block_line(5, BLOCK_MSG), block_line(4, BLOCK_MSG), block_line(3, BLOCK_MSG),
+    ]) + "\n")
+
+    assert run(env, rpc_get=rpc_with(), post=post, now=NOW + timedelta(hours=1)) == 0
+    assert len(post.calls) == capsys_out_calls, "вырос только счётчик — модель не нужна"
+    assert journal(env, NOW + timedelta(hours=1))[-1]["verdict"] == "skipped_same_hash"
 
 
 # ── 7-9: невалидный вывод и недоступная модель ───────────────────────────────
@@ -293,7 +325,7 @@ def test_reason_normalization_keeps_hash_stable(env):
                                    log_path=str(env / "events.log"), now=NOW)
     same = auditor.build_snapshot(rpc_with(), db_path=str(env / "state.db"),
                                   log_path=str(noisy), now=NOW)
-    assert same["stable"]["top_blocks"][0]["reason"] == plain["stable"]["top_blocks"][0]["reason"]
+    assert same["stable"]["top_blocks"][0] == plain["stable"]["top_blocks"][0]
     same["stable"]["top_blocks"] = plain["stable"]["top_blocks"]
     assert auditor.snapshot_hash(same["stable"]) == auditor.snapshot_hash(plain["stable"])
 

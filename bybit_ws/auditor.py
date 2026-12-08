@@ -51,6 +51,9 @@ STATE_FILENAME = "last.json"
 LOCK_FILENAME = ".lock"
 TAIL_BYTES = 200_000  # events.log: хвост не больше 200 КБ
 COOLDOWN_HOURS = 6
+# Общий лимит на канал: даже при меняющейся ситуации не больше одного алерта
+# за окно. Telegram — единственный живой канал (ntfy выжран по дневной квоте).
+GLOBAL_COOLDOWN_HOURS = 3
 DEFAULT_SINCE_HOURS = 6
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_MODEL = "gpt-4o-mini"
@@ -260,7 +263,10 @@ def build_snapshot(rpc_get, db_path=None, log_path=None, now=None,
         "positions": len(positions),
         "orders": len(orders),
         "symbols": symbols,
-        "top_blocks": top_blocks,
+        # Только причины, без счётчиков: бот пишет одну и ту же блокировку
+        # каждый цикл, и count рос бы 208 → 224 → … , меняя хеш ежечасно и
+        # вызывая модель (и новый алерт) без изменения ситуации.
+        "top_blocks": [b["reason"] for b in top_blocks],
         "equity_bucket": equity_bucket(equity_raw),
         "risk": risk_fingerprint(cfg),
     }
@@ -269,6 +275,7 @@ def build_snapshot(rpc_get, db_path=None, log_path=None, now=None,
         "signals": n_signals,
         "recent_trades": recent_trades(db_path),
         "equity": equity_raw,
+        "block_counts": top_blocks,
     }
     return {"stable": stable, "context": context}
 
@@ -417,8 +424,14 @@ def jsonl_path(directory: Path, now: datetime) -> Path:
     return directory / f"{now.strftime('%Y-%m-%d')}.jsonl"
 
 
-def alert_key(verdict: str, suspected: list[str]) -> str:
-    blob = verdict + "|" + "|".join(sorted(_WS_RE.sub(" ", s.lower()).strip() for s in suspected))
+def alert_key(verdict: str, digest: str) -> str:
+    """Ключ дедупа — от вердикта и хеша СТАБИЛЬНОЙ части снимка.
+
+    Формулировки модели плавают между прогонами («208 блокировок» / «224
+    срабатывания блокировки»), поэтому дедуп по свободному тексту давал бы
+    новый ключ каждый час. Ситуация та же → хеш тот же → алерт молчит.
+    """
+    blob = f"{verdict}|{digest}"
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:12]
 
 
@@ -599,11 +612,17 @@ def run_audit(argv=None, *, rpc_get=None, http_post=None, audit_base=None,
         state["hash"] = digest
         alerted = False
         if verdict in ALERT_VERDICTS:
-            key = alert_key(verdict, result["suspected"])
-            if not _in_cooldown(state, key, now.timestamp()):
+            key = alert_key(verdict, digest)
+            recent_alert = state.get("last_alert_at")
+            channel_busy = (isinstance(recent_alert, (int, float))
+                            and now.timestamp() - recent_alert < GLOBAL_COOLDOWN_HOURS * 3600)
+            if not channel_busy and not _in_cooldown(state, key, now.timestamp()):
                 state.setdefault("alerts", {})[key] = now.timestamp()
+                state["last_alert_at"] = now.timestamp()
                 record["key"] = key
                 alerted = True
+            elif channel_busy:
+                record["suppressed"] = "global_cooldown"
         state["updated_at"] = now.isoformat()
         save_state(state_path, state)
         append_jsonl(journal, record)
