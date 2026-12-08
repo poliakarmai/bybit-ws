@@ -1,0 +1,304 @@
+"""Тесты LLM-аудитора: без сети и без боевой БД.
+
+Всё внешнее инжектируется аргументами: `rpc_get`, `http_post`, `audit_base`,
+`db_path`, `log_path`, `now`. Модульные константы путей не патчатся — иначе тест
+проверял бы monkeypatch, а не код.
+"""
+
+from __future__ import annotations
+
+import copy
+import fcntl
+import json
+import os
+import sqlite3
+import sys
+from datetime import UTC, datetime, timedelta
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root
+
+import pytest
+
+from bybit_ws import auditor
+
+NOW = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+OK = {"verdict": "ok", "summary": "всё штатно", "evidence": ["positions: 0"], "suspected": []}
+WATCH = {"verdict": "watch", "summary": "нет входов при блокировках",
+         "evidence": ["top_blocks: 40"], "suspected": ["депозит ниже порога"]}
+WATCH_OTHER = {"verdict": "watch", "summary": "просадка equity",
+               "evidence": ["equity_bucket: 400.0"], "suspected": ["equity упала"]}
+
+BASE_RPC = {
+    "/health": {"alive": True, "last_cycle": NOW.timestamp() - 60},
+    "/positions": [],
+    "/orders": [],
+    "/balance": {"equity": 500.86},
+    "/config": {"strategy": {"long": {"leverage": 3, "max_positions": 5}}, "risk": {}},
+    "/signals": {"long": [], "short": []},
+}
+
+POSITIONS = [
+    {"symbol": "BTCUSDT", "side": "Buy"},
+    {"symbol": "ETHUSDT", "side": "Sell"},
+]
+
+
+# ── fakes ────────────────────────────────────────────────────────────────────
+
+class FakePost:
+    """POST-заглушка: отдаёт содержимое по порядку, короткий список повторяет последний."""
+
+    def __init__(self, *contents):
+        self.contents = list(contents)
+        self.calls: list[dict] = []
+
+    def __call__(self, url, headers, body, timeout):
+        self.calls.append({"url": url, "headers": headers, "body": body, "timeout": timeout})
+        item = self.contents[min(len(self.calls) - 1, len(self.contents) - 1)]
+        if isinstance(item, Exception):
+            raise item
+        content = item if isinstance(item, str) else json.dumps(item)
+        return {"choices": [{"message": {"content": content}}]}
+
+
+def rpc_with(**overrides) -> object:
+    """rpc_get по словарю; значение-исключение поднимается как сбой транспорта."""
+    data = copy.deepcopy(BASE_RPC)
+    data.update(overrides)
+
+    def rpc_get(path):
+        value = data[path]
+        if isinstance(value, Exception):
+            raise value
+        return copy.deepcopy(value)
+
+    return rpc_get
+
+
+# ── окружение ────────────────────────────────────────────────────────────────
+
+def block_line(minutes_ago: int, msg: str) -> str:
+    ts = (NOW - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%d %H:%M:%S")
+    return f"[{ts}] {msg}"
+
+
+BLOCK_MSG = "💸 Депозит $-5.6 < $30 — входы заблокированы"
+
+
+@pytest.fixture
+def env(tmp_path):
+    """tmp_path в роли DATA_DIR: БД, events.log и каталог журнала внутри."""
+    db_path = tmp_path / "state.db"
+    con = sqlite3.connect(db_path)
+    con.execute("CREATE TABLE trade_history ("
+                "closed_at INTEGER, side TEXT, pnl REAL, exit_reason TEXT)")
+    con.executemany(
+        "INSERT INTO trade_history VALUES (?,?,?,?)",
+        [(int((NOW - timedelta(hours=i)).timestamp()), "Sell", -1.5 * i, "SL") for i in range(1, 4)],
+    )
+    con.commit()
+    con.close()
+
+    (tmp_path / "events.log").write_text("\n".join([
+        block_line(30, BLOCK_MSG),
+        block_line(20, BLOCK_MSG),
+        block_line(10, "🚫 auto_short: BTCUSDT dry-spell throttle (3 холостых) — пропускаю"),
+    ]) + "\n")
+    return tmp_path
+
+
+def run(env, argv=None, rpc_get=None, post=None, now=None) -> int:
+    return auditor.run_audit(
+        argv if argv is not None else [],
+        rpc_get=rpc_get or rpc_with(),
+        http_post=post or FakePost(OK),
+        audit_base=str(env / "auditor"),
+        db_path=str(env / "state.db"),
+        log_path=str(env / "events.log"),
+        now=now or NOW,
+    )
+
+
+def journal(env, now=None) -> list[dict]:
+    path = env / "auditor" / f"{(now or NOW).strftime('%Y-%m-%d')}.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+# ── 1-2: хеш стабильных полей ────────────────────────────────────────────────
+
+def test_same_stable_differs_context_skips_model(env, capsys):
+    post = FakePost(OK)
+    assert run(env, rpc_get=rpc_with(), post=post) == 0
+    assert post.calls, "первый прогон обязан спросить модель"
+    capsys.readouterr()
+
+    later = NOW + timedelta(hours=1)
+    changed_context = rpc_with(**{
+        "/health": {"alive": True, "last_cycle": later.timestamp() - 7},
+        "/balance": {"equity": 512.4},          # другой сырой equity, тот же бакет 500
+        "/signals": {"long": [{"symbol": "BTCUSDT"}], "short": []},
+    })
+    assert run(env, rpc_get=changed_context, post=post, now=later) == 0
+
+    assert len(post.calls) == 1, "CONTEXT не входит в хеш — модель звать не должны"
+    assert capsys.readouterr().out == ""
+    assert journal(env, later)[-1] == {"ts": later.isoformat(),
+                                      "verdict": "skipped_same_hash",
+                                      "hash": journal(env, later)[-1]["hash"]}
+
+
+def test_positions_count_change_calls_model(env):
+    post = FakePost(OK)
+    assert run(env, rpc_get=rpc_with(), post=post) == 0
+    assert run(env, rpc_get=rpc_with(**{"/positions": POSITIONS}),
+               post=post, now=NOW + timedelta(hours=1)) == 0
+    assert len(post.calls) == 2
+
+
+# ── 3-6: вердикты и кулдаун ──────────────────────────────────────────────────
+
+def test_ok_verdict_mute_with_record(env, capsys):
+    post = FakePost(OK)
+    assert run(env, rpc_get=rpc_with(), post=post) == 0
+    assert capsys.readouterr().out == "", "ok не должен ничего печатать"
+    assert journal(env)[-1]["verdict"] == "ok"
+
+
+def test_watch_verdict_prints_once(env, capsys):
+    assert run(env, rpc_get=rpc_with(), post=FakePost(WATCH)) == 0
+    out = capsys.readouterr().out
+    assert out.strip()
+    assert out.count("🧭") == 1 and "WATCH" in out
+
+
+def test_watch_repeat_in_cooldown_is_mute(env, capsys):
+    assert run(env, rpc_get=rpc_with(), post=FakePost(WATCH)) == 0
+    assert capsys.readouterr().out.strip()
+
+    # STABLE поменялся (иначе был бы skipped_same_hash), suspected — тот же
+    post = FakePost(WATCH)
+    assert run(env, rpc_get=rpc_with(**{"/positions": POSITIONS}),
+               post=post, now=NOW + timedelta(hours=1)) == 0
+    assert post.calls, "хеш изменился — модель должна быть вызвана"
+    assert capsys.readouterr().out == "", "кулдаун 6ч на тот же ключ"
+    assert journal(env, NOW + timedelta(hours=1))[-1]["verdict"] == "watch"
+
+
+def test_watch_other_suspected_alerts_immediately(env, capsys):
+    assert run(env, rpc_get=rpc_with(), post=FakePost(WATCH)) == 0
+    capsys.readouterr()
+
+    assert run(env, rpc_get=rpc_with(**{"/positions": POSITIONS}),
+               post=FakePost(WATCH_OTHER), now=NOW + timedelta(minutes=30)) == 0
+    assert capsys.readouterr().out.count("🧭") == 1
+
+
+# ── 7-9: невалидный вывод и недоступная модель ───────────────────────────────
+
+def test_invalid_json_exit_4_no_alert(env, capsys):
+    assert run(env, rpc_get=rpc_with(), post=FakePost("не json вовсе")) == 4
+    captured = capsys.readouterr()
+    assert captured.out == "", "невалидный вывод модели — не алерт"
+    assert "невалидный ответ модели" in captured.err
+    assert journal(env)[-1]["error"] == "invalid_model_output"
+
+
+def test_verdict_outside_set_exit_4(env, capsys):
+    assert run(env, rpc_get=rpc_with(),
+               post=FakePost({"verdict": "panic", "summary": "x", "evidence": [], "suspected": []})) == 4
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert journal(env)[-1]["error"] == "invalid_model_output"
+
+
+def test_model_timeout_retries_once_then_exit_3(env, capsys):
+    post = FakePost(auditor.ModelTransportError("timeout", retryable=True))
+    assert run(env, rpc_get=rpc_with(), post=post) == 3
+    assert len(post.calls) == 2, "ровно один ретрай"
+    assert capsys.readouterr().out == ""
+    assert journal(env)[-1]["error"] == "model_unavailable"
+
+
+# ── 10-12: снимок, хартбит, лок ──────────────────────────────────────────────
+
+def test_rpc_failure_exit_3_snapshot_failed(env, capsys):
+    post = FakePost(OK)
+    assert run(env, argv=["--json"],
+               rpc_get=rpc_with(**{"/health": RuntimeError("connection refused")}),
+               post=post) == 3
+    out = capsys.readouterr().out
+    assert json.loads(out)["error"] == "snapshot_failed"
+    assert post.calls == [], "при неудачном снимке модель не зовём"
+    assert journal(env)[-1]["error"] == "snapshot_failed"
+
+
+def test_heartbeat_fresh_silent_stale_exit_5(env, capsys):
+    hb = ["--check-heartbeat", "--max-age-min", "90"]
+
+    assert run(env, argv=hb) == 5, "журнала нет — протухший хартбит"
+    assert capsys.readouterr().out.strip()
+
+    assert run(env, rpc_get=rpc_with(), post=FakePost(OK)) == 0
+    capsys.readouterr()
+
+    assert run(env, argv=hb) == 0
+    assert capsys.readouterr().out == "", "свежий хартбит молчит"
+
+    assert run(env, argv=hb, now=NOW + timedelta(hours=3)) == 5
+    assert "протух" in capsys.readouterr().out
+
+
+def test_lock_busy_skips(env, capsys):
+    directory = env / "auditor"
+    directory.mkdir(parents=True, exist_ok=True)
+    holder = open(directory / ".lock", "a+")  # noqa: SIM115 — держим flock
+    fcntl.flock(holder.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        post = FakePost(OK)
+        assert run(env, rpc_get=rpc_with(), post=post) == 0
+        assert capsys.readouterr().out == ""
+        assert journal(env)[-1]["verdict"] == "skipped_locked"
+        assert post.calls == []
+    finally:
+        fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
+        holder.close()
+
+
+def test_unwritable_journal_dir_exit_3(env, capsys):
+    """Read-only ФС: молчать нельзя, но и трейсбека в крон быть не должно."""
+    blocker = env / "not-a-dir"
+    blocker.write_text("x")
+    rc = auditor.run_audit([], rpc_get=rpc_with(), http_post=FakePost(OK),
+                           audit_base=str(blocker / "auditor"),
+                           db_path=str(env / "state.db"),
+                           log_path=str(env / "events.log"), now=NOW)
+    assert rc == 3
+    captured = capsys.readouterr()
+    assert captured.out == "" and "недоступен" in captured.err
+
+
+# ── 13: нормализация причин блокировок ───────────────────────────────────────
+
+def test_reason_normalization_keeps_hash_stable(env):
+    noisy = env / "events_noisy.log"
+    noisy.write_text("\n".join([
+        block_line(30, "💸   ДЕПОЗИТ $-12.75 < $30 —    ВХОДЫ заблокированы"),
+        block_line(20, "💸 Депозит $-5.6 < $30 — входы заблокированы"),
+        block_line(10, "💸 депозит $-1000 < $50 — входы заблокированы"),
+    ]) + "\n")
+
+    plain = auditor.build_snapshot(rpc_with(), db_path=str(env / "state.db"),
+                                   log_path=str(env / "events.log"), now=NOW)
+    same = auditor.build_snapshot(rpc_with(), db_path=str(env / "state.db"),
+                                  log_path=str(noisy), now=NOW)
+    assert same["stable"]["top_blocks"][0]["reason"] == plain["stable"]["top_blocks"][0]["reason"]
+    same["stable"]["top_blocks"] = plain["stable"]["top_blocks"]
+    assert auditor.snapshot_hash(same["stable"]) == auditor.snapshot_hash(plain["stable"])
+
+    other = env / "events_other.log"
+    other.write_text(block_line(10, "🛑 STOP: маржа ниже лимита") + "\n")
+    third = auditor.build_snapshot(rpc_with(), db_path=str(env / "state.db"),
+                                   log_path=str(other), now=NOW)
+    assert auditor.snapshot_hash(third["stable"]) != auditor.snapshot_hash(plain["stable"])
