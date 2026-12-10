@@ -59,8 +59,13 @@ def reason_key(msg: str) -> str:
     return " ".join(m.split())[:120]
 
 
-def scan_log(lines: list[str], since: datetime) -> tuple[Counter, datetime | None]:
-    """Группировка блокирующих строк окна по причине + время последней."""
+def scan_log(lines: list[str], since: datetime,
+             samples: dict[str, str] | None = None) -> tuple[Counter, datetime | None]:
+    """Группировка блокирующих строк окна по причине + время последней.
+
+    samples: если передан — заполняется последним сырым текстом по каждому ключу,
+    чтобы в отчёте рядом с нормализованным «Депозит $N < $N» были реальные суммы.
+    """
     reasons: Counter = Counter()
     last: datetime | None = None
     for line in lines:
@@ -76,7 +81,10 @@ def scan_log(lines: list[str], since: datetime) -> tuple[Counter, datetime | Non
         msg = line[mt.end():].strip()
         if any(s in msg for s in SKIP_MARKERS) or not BLOCK_RE.search(msg):
             continue
-        reasons[reason_key(msg)] += 1
+        key = reason_key(msg)
+        reasons[key] += 1
+        if samples is not None:
+            samples[key] = msg
         if last is None or ts > last:
             last = ts
     return reasons, last
@@ -109,10 +117,12 @@ def build_report(hours: int, min_blocks: int, db_path: Path | None = None,
     now = now or datetime.now(UTC)
     since = now - timedelta(hours=hours)
     lines = tail_lines(Path(log_path or EVENTS_LOG_PATH))
-    reasons, last_block = scan_log(lines, since)
+    samples: dict[str, str] = {}
+    reasons, last_block = scan_log(lines, since, samples)
     entries = count_entries(since.timestamp(), db_path)
     n_blocks = sum(reasons.values())
-    top = [{"reason": r, "count": c} for r, c in reasons.most_common(3)]
+    top = [{"reason": r, "count": c,
+            "last": samples.get(r, "")[:160]} for r, c in reasons.most_common(3)]
     return {
         "window_hours": hours,
         "since": since.strftime("%Y-%m-%d %H:%M:%S"),
@@ -126,7 +136,12 @@ def build_report(hours: int, min_blocks: int, db_path: Path | None = None,
 
 
 def format_alert(rep: dict) -> str:
-    top = "; ".join(f"{t['reason']} ×{t['count']}" for t in rep["top_reasons"]) or "нет"
+    """Алерт с фактическим текстом блокировки: «Депозит $11.7 < $30» вместо «$N < $N»."""
+    parts = []
+    for t in rep["top_reasons"]:
+        raw = t.get("last") or t["reason"]
+        parts.append(f"{raw} ×{t['count']}")
+    top = "; ".join(parts) or "нет"
     return (f"🛑 bybit-ws: {rep['window_hours']}ч без авто-входов, "
             f"блокировок {rep['blocks']}. Топ: {top}. Проверь /balance и events.log")
 
@@ -148,6 +163,8 @@ def main(argv=None) -> int:
               + (f", последняя {rep['last_block_at']}" if rep["last_block_at"] else ""))
         for t in rep["top_reasons"]:
             print(f"  ×{t['count']:5d}  {t['reason']}")
+            if t.get("last") and t["last"] != t["reason"]:
+                print(f"           ↳ {t['last']}")
         print("ALERT" if rep["alert"] else "ok")
 
     if rep["alert"] and not a.dry_run:

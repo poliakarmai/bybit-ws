@@ -94,3 +94,23 @@ def test_should_alert_rules():
     assert should_alert(0, 20, 20) is True
     assert should_alert(0, 19, 20) is False
     assert should_alert(1, 999, 20) is False
+
+
+def test_report_keeps_real_amounts(tmp_path):
+    """Нормализованный ключ («$N < $N») не должен скрывать фактические суммы.
+
+    Группировка нужна, но в отчёте и алерте рядом с ключом идёт последний сырой
+    текст: иначе «Депозит $N < $N» не отличить от «$-5.6 < $30» и диагноз
+    «входы режет порог депозита» превращается в загадку.
+    """
+    from watchdog import format_alert
+
+    lines = [_line(NOW - timedelta(minutes=m), DEPOSIT) for m in range(1, 5)]
+    lines.append(_line(NOW - timedelta(minutes=1),
+                       "💸 Депозит $11.6 < $30.0 — входы заблокированы"))
+    rep = build_report(6, 4, db_path=_db(tmp_path, []), log_path=_log(tmp_path, lines), now=NOW)
+
+    top = rep["top_reasons"][0]
+    assert top["reason"] == "💸 Депозит $N < $N — входы заблокированы"
+    assert "$11.6" in top["last"] and "$30.0" in top["last"]
+    assert "$11.6" in format_alert(rep) and "$N" not in format_alert(rep)
