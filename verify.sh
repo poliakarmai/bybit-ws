@@ -202,7 +202,7 @@ done
 
 # ── 11. Smoke-тесты ──────────────────────────────────────────────────────
 hdr "11. Smoke-тесты"
-if timeout 120 python3 -m pytest test_smoke.py -q >/tmp/_verify_smoke.txt 2>&1; then
+if timeout 120 $PY -m pytest test_smoke.py -q >/tmp/_verify_smoke.txt 2>&1; then
     ok "$(tail -1 /tmp/_verify_smoke.txt)"
 else
     bad "test_smoke.py упал — смотреть /tmp/_verify_smoke.txt"
