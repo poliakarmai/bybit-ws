@@ -43,6 +43,15 @@ def _load_balance() -> float:
 
 
 def fetch_trades(days: int | None):
+    """Читает закрытые сделки из `trade_history` в `state.db`.
+
+    Открывает новое соединение с БД и закрывает его перед возвратом (read-only по смыслу,
+    но не в ro-режиме). Фильтр: `closed_at IS NOT NULL AND pnl IS NOT NULL`; при заданном
+    `days` дополнительно отсекается всё старше `days * 86400` секунд. Строки отдаются
+    кортежами в порядке `closed_at`, поля — symbol, side, entry_price, exit_price, size,
+    pnl, closed_at, hold_hours, manual, strategy. Значения `pnl` — сырые из БД, без
+    пересчёта комиссий. Возвращает список кортежей; пустой список, если сделок нет.
+    """
     conn = sqlite3.connect(DB)
     q = ("SELECT symbol, side, entry_price, exit_price, size, pnl, closed_at, "
          "hold_hours, manual, strategy FROM trade_history "
@@ -129,6 +138,15 @@ def _fmt_money(v: float) -> str:
 
 
 def report(days: int | None, nav: float | None) -> str:
+    """Собирает Markdown-отчёт о результативности для инвесторов.
+
+    Читает сделки через `fetch_trades()` и фандинг через `funding_total()`; если `nav`
+    не передан, тянет equity живым RPC-запросом `_load_balance()` (Bearer-токен из
+    `kv_store`), а при его неудаче подставляет 0. Комиссии в отчёте — справочная оценка
+    `(entry_notional + exit_notional) * TAKER_RATE`, из PnL они НЕ вычитаются.
+    Побочный эффект только один — сетевой вызов RPC за балансом. Возвращает готовую
+    строку Markdown, а при отсутствии сделок — текст «Нет закрытых сделок за период.».
+    """
     rows = fetch_trades(days)
     if not rows:
         return "Нет закрытых сделок за период."
@@ -252,6 +270,14 @@ th { background: #f0f4f8; }
 
 
 def md_to_pdf(md_text: str, out_path: str) -> str:
+    """Рендерит Markdown-отчёт в PDF-файл на диске.
+
+    Импортирует `markdown` и `weasyprint` лениво (внутри функции), поэтому без этих
+    пакетов модуль импортируется, но вызов падает. Таблицы включаются расширением
+    `tables`, к HTML приклеивается встроенный `_CSS`. Побочный эффект — запись файла
+    `out_path` (перезаписывает существующий), каталог не создаётся. Возвращает тот же
+    `out_path`, чтобы вызывающий код мог напечатать путь.
+    """
     import markdown
     from weasyprint import HTML
     body = markdown.markdown(md_text, extensions=["tables"])

@@ -191,6 +191,13 @@ app = Server("bybit-ws")
 
 @app.list_tools()
 async def list_tools() -> list[Tool]:
+    """Отдаёт статический список MCP-инструментов сервера.
+
+    Возвращает литеральный список объектов `Tool` с именами, описаниями и `inputSchema`;
+    описания и схемы — статические константы в теле функции, из докстрингов модуля они
+    НЕ читаются (правка докстрингов на состав инструментов и текст схем не влияет). Сетевых вызовов
+    и обращений к БД нет. Хендлер зарегистрирован декоратором `@app.list_tools()`.
+    """
     return [
         Tool(
             name="scan_market",
@@ -364,6 +371,15 @@ async def list_tools() -> list[Tool]:
 
 @app.call_tool()
 async def call_tool(name: str, arguments: dict) -> list[TextContent]:
+    """Маршрутизирует вызов MCP-инструмента по имени и форматирует ответ.
+
+    Разбирает `name` цепочкой `if/elif`, забирает аргументы из `arguments` с дефолтами
+    и в зависимости от инструмента либо запускает сканер, либо ходит в локальный RPC
+    (`_rpc`), либо вызывает бэктест-раннер. Возвращает список `TextContent`; в ветках
+    ошибок текст начинается с `Error:` или содержит пояснение «нет данных». Сам по себе
+    файлов не пишет — побочные эффекты целиком зависят от выбранного инструмента
+    (например, бэктест пишет в `experiments.db`, а не в боевую `state.db`).
+    """
     if name == "scan_market":
         mode = arguments.get("mode", "long")
         interval = arguments.get("interval", "D")
@@ -742,6 +758,14 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 # ── Entry point ──────────────────────────────────────────────────────────────
 
 async def main():
+    """Поднимает MCP-сервер по stdio и уходит в бесконечный цикл обслуживания.
+
+    Открывает `stdio_server()` и передаёт потоки в `app.run(...)` с
+    `create_initialization_options()`. Функция не возвращается, пока клиент не закроет
+    соединение, и не принимает аргументов — транспорт всегда stdio, без сетевого порта.
+    Побочных эффектов, кроме обслуживаемых вызовов инструментов, нет. Запускается через
+    `cli()` (консольный скрипт `bybit-ws-mcp`) или `__main__`.
+    """
     async with stdio_server() as (reader, writer):
         await app.run(reader, writer, app.create_initialization_options())
 

@@ -51,6 +51,16 @@ def _proxy_rpc(handler, path):
 
 
 class P(BaseHTTPRequestHandler):
+    """HTTP-хендлер дашборда: статика `dashboard.html` и прокси к RPC.
+
+    Обрабатывает только `GET` и `OPTIONS`; `do_OPTIONS` отвечает на CORS-preflight,
+    а `do_GET` отдаёт файл `dashboard.html` либо проксирует путь из `PROXY_PATHS`
+    (и всё, что начинается с `/rpc/`) в локальный RPC на `127.0.0.1:8766`, добавляя
+    Bearer-токен. Остальные пути получают `404`. Класс рассчитан на однопоточный
+    `HTTPServer` и общего состояния между запросами не держит — токен кешируется
+    в модульной переменной `_AUTH_TOKEN`. Побочные эффекты: чтение файла дашборда,
+    сетевой запрос к RPC и запись ответа в сокет клиента.
+    """
 
     def do_OPTIONS(self):
         """Preflight CORS."""
@@ -61,6 +71,15 @@ class P(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        """Обслуживает GET: статика дашборда, прокси RPC или 404.
+
+        Хвостовой слэш в `self.path` срезается. Для `/` и `/dashboard.html` читает
+        `dashboard.html` из каталога модуля и отдаёт с `Cache-Control: no-cache` и
+        `Access-Control-Allow-Origin: *`. Для проксируемых путей вызывает `_proxy_rpc()`,
+        а любое исключение внутри превращает в ответ `502` с JSON `{'error': ...}`.
+        Заголовки ответа уже отправляются здесь, менять их после вызова нельзя.
+        Побочный эффект — запись тела ответа в `self.wfile`.
+        """
         path = self.path.rstrip('/') or '/'
 
         # Статика
@@ -91,6 +110,13 @@ class P(BaseHTTPRequestHandler):
         self.wfile.write(b'404')
 
     def log_message(self, format, *args):
+        """Глушит стандартный лог `BaseHTTPRequestHandler`.
+
+        Переопределён пустым телом намеренно: базовый класс писал бы каждую строку
+        доступа в `stderr`, засоряя журнал сервиса. Аргументы `format` и `args`
+        принимаются только для совместимости с сигнатурой родителя и не используются.
+        Побочных эффектов нет; возвращает `None`.
+        """
         pass
 
 

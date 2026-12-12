@@ -107,11 +107,23 @@ class BybitAdapter(ExchangeAdapter):
         return b, fp
 
     def get_tickers(self) -> list[dict]:
+        """Снимок всех linear-тикеров Bybit одним запросом.
+
+        Отправляет `GET /v5/market/tickers?category=linear` через `api.bybit`.
+        Возвращает сырой список Bybit как есть — поля не переименовываются.
+        При пустом ответе (`r` falsy) возвращается пустой список, а не ошибка.
+        """
         b, _ = self._import_bybit()
         r = b('GET', '/v5/market/tickers?category=linear')
         return r.get('result', {}).get('list', []) if r else []
 
     def get_klines(self, symbol: str, interval: str = "D", limit: int = 10) -> list[dict]:
+        """Свечи Bybit, перевёрнутые в хронологический порядок.
+
+        Bybit отдаёт свечи новыми-первыми, код делает `reversed(candles)`, поэтому
+        последний элемент списка — самая свежая свеча. Поле `turnover` (c[6]) отбрасывается.
+        При `retCode != 0` или пустом ответе возвращается `[]`. Побочных эффектов нет.
+        """
         b, _ = self._import_bybit()
         r = b('GET', f'/v5/market/kline?category=linear&symbol={symbol}&interval={interval}&limit={limit}')
         if not r or r.get('retCode') != 0:
@@ -125,12 +137,27 @@ class BybitAdapter(ExchangeAdapter):
         ]
 
     def get_positions(self) -> dict[str, dict]:
+        """Открытые позиции Bybit через `api.fetch_positions`.
+
+        Делегирует в `fetch_positions()` без преобразований — формат словаря
+        `{symbol: {...}}` задаётся тем модулем, а не адаптером. Побочных эффектов нет.
+        """
         _, fp = self._import_bybit()
         return fp()
 
     def place_order(self, symbol: str, side: str, qty: float,
                     order_type: str = "Market", price: float | None = None,
                     reduce_only: bool = False) -> dict:
+        """Выставляет ордер на Bybit — РЕАЛЬНАЯ отправка заявки на биржу.
+
+        Фактический вызов: `r = b('POST', '/v5/order/create', body)`.
+        Возвращает `{'order_id': ..., 'status': 'ok'|'error'}`, но контракт с особенностями:
+        `order_id` извлекается ДО проверки `retCode` (`r.get('result', {}).get('orderId')`),
+        поэтому при ошибке биржи там может быть `None`, а `retMsg` не возвращается вовсе;
+        guard `r and` мёртв для `None` — при `r=None` будет `AttributeError`, а не
+        `status: 'error'`. `price=0` трактуется как отсутствие цены (falsy) и в тело не
+        попадает. `timeInForce='IOC'` проставляется для всех типов, кроме `Limit` (там `GTC`).
+        """
         b, _ = self._import_bybit()
         body = {
             'category': 'linear', 'symbol': symbol, 'side': side,
@@ -145,6 +172,14 @@ class BybitAdapter(ExchangeAdapter):
         return {'order_id': r.get('result', {}).get('orderId'), 'status': 'ok' if r and r.get('retCode') == 0 else 'error'}
 
     def set_trading_stop(self, symbol: str, side: str, sl: float | None = None, tp: float | None = None) -> dict:
+        """Ставит SL/TP позиции — меняет защитные ордера на бирже.
+
+        Перед запросом читает позицию (`fp()`) ради `positionIdx`. Фактические строки тела:
+        `body['stopLoss'] = str(sl)` и `body['takeProfit'] = str(tp)`, триггер обоих —
+        `MarkPrice`. `sl`/`tp` равные 0 или `None` в тело не попадают (falsy) и НЕ снимают
+        уже стоящий стоп. Отправляет `POST /v5/position/trading-stop`, возвращает только
+        `{'status': 'ok'|'error'}` без текста ошибки биржи.
+        """
         b, fp = self._import_bybit()
         pos = fp().get(symbol, {})
         body = {'category': 'linear', 'symbol': symbol, 'positionIdx': pos.get('positionIdx', 0)}
@@ -158,6 +193,13 @@ class BybitAdapter(ExchangeAdapter):
         return {'status': 'ok' if r and r.get('retCode') == 0 else 'error'}
 
     def get_balance(self) -> dict:
+        """Баланс счёта UTA — уровень СЧЁТА, не монеты USDT.
+
+        Читает `GET /v5/account/wallet-balance?accountType=UNIFIED` и берёт
+        `totalWalletBalance`/`totalEquity`/`totalAvailableBalance` из первой записи списка.
+        `unrealized_pnl` вычисляется как `equity - total`, а не берётся из отдельного поля;
+        если `totalEquity` пуст, подставляется `total`. При `retCode != 0` возвращает `{}`.
+        """
         b, _ = self._import_bybit()
         r = b('GET', '/v5/account/wallet-balance?accountType=UNIFIED')
         if not r or r.get('retCode') != 0:
@@ -174,6 +216,12 @@ class BybitAdapter(ExchangeAdapter):
         }
 
     def get_bb(self, symbol: str, interval: str = "D", period: int = 20, std: float = 2.0) -> dict:
+        """Полосы Боллинджера по свечам Bybit.
+
+        Запрашивает `period + 5` свечей (запас), но в расчёт `_compute_bb()` идут только
+        последние `period` закрытий. При отсутствии свечей возвращает `{}` — вызывающий
+        код обязан это проверять. Побочных эффектов нет.
+        """
         klines = self.get_klines(symbol, interval, limit=period + 5)
         if not klines:
             return {}
@@ -215,6 +263,14 @@ class BinanceAdapter(ExchangeAdapter):
         return r.json() if r.status_code == 200 else {}
 
     def get_tickers(self) -> list[dict]:
+        """Тикеры Binance Futures, отфильтрованные по суффиксу `USDT`.
+
+        Читает `/fapi/v1/ticker/24hr` и пере-упаковывает поля в формате bybit-ws:
+        `quoteVolume` → `turnover24h`, а `price24hPcnt` считается как
+        `lastPrice / prevClosePrice - 1` (при `prevClosePrice <= 0` подставляется 0).
+        `fundingRate` жёстко пишется строкой `'0'` — реальный funding не запрашивается.
+        При не-списочном ответе возвращает `[]`. Побочных эффектов нет.
+        """
         data = self._get('/fapi/v1/ticker/24hr')
         if not isinstance(data, list):
             return []
@@ -227,6 +283,13 @@ class BinanceAdapter(ExchangeAdapter):
         ]
 
     def get_klines(self, symbol: str, interval: str = "D", limit: int = 10) -> list[dict]:
+        """Свечи Binance Futures без фандинга и turnover.
+
+        Интервал транслируется по таблице (`D`→`1d`, `W`→`1w`, `4h`,`1h`,`15m`,`5m`),
+        неизвестное значение молча становится `1d`. Порядок Binance и так хронологический,
+        поэтому `reversed()` не применяется (в отличие от Bybit/OKX). Возвращает `[]`,
+        если ответ не список. Побочных эффектов нет.
+        """
         binance_interval = {'D': '1d', 'W': '1w', '4h': '4h', '1h': '1h', '15m': '15m', '5m': '5m'}.get(interval, '1d')
         data = self._get('/fapi/v1/klines', {'symbol': symbol, 'interval': binance_interval, 'limit': limit})
         if not isinstance(data, list):
@@ -238,6 +301,13 @@ class BinanceAdapter(ExchangeAdapter):
         ]
 
     def get_positions(self) -> dict[str, dict]:
+        """Открытые позиции Binance Futures, только с ненулевым размером.
+
+        Без API-ключа сразу возвращает `{}` (сетевой запрос не выполняется).
+        Позиции с `abs(positionAmt) <= 0` пропускаются; сторона выводится из знака
+        `positionAmt` (`>0` → `Buy`). `positionIdx` всегда `0`, `stopLoss`/`takeProfit`
+        берутся из ответа и могут быть пустой строкой. Побочных эффектов нет.
+        """
         if not self._key:
             return {}
         data = self._get('/fapi/v2/positionRisk', signed=True)
@@ -264,6 +334,14 @@ class BinanceAdapter(ExchangeAdapter):
     def place_order(self, symbol: str, side: str, qty: float,
                     order_type: str = "Market", price: float | None = None,
                     reduce_only: bool = False) -> dict:
+        """Выставляет ордер на Binance Futures — РЕАЛЬНАЯ отправка заявки на биржу.
+
+        Отправляет `POST /fapi/v1/order` с подписанными параметрами. Без API-ключа
+        возвращает `{'status': 'error', 'reason': 'no API key'}` без сетевого вызова.
+        `timeInForce='GTC'` ставится ТОЛЬКО для `Limit` и только при непустом `price`
+        (здесь, в отличие от Bybit, IOC для Market не проставляется). Статус `ok`
+        определяется наличием `orderId` в ответе; `retMsg`/текст ошибки не возвращается.
+        """
         if not self._key:
             return {'status': 'error', 'reason': 'no API key'}
         params = {
@@ -283,6 +361,14 @@ class BinanceAdapter(ExchangeAdapter):
         return {'order_id': data.get('orderId'), 'status': 'ok' if data.get('orderId') else 'error'}
 
     def set_trading_stop(self, symbol: str, side: str, sl: float | None = None, tp: float | None = None) -> dict:
+        """Ставит стоп-лосс позиции отдельным STOP_MARKET-ордером Binance.
+
+        В отличие от Bybit/OKX, `tp` принимается в сигнатуре, но НЕ используется —
+        тейк-профит этой функцией не выставляется. При `sl` отправляется `POST /fapi/v1/order`
+        с `type='STOP_MARKET'`, `closePosition='true'`, `stopPrice=str(sl)` и стороной,
+        противоположной входу. `sl=0`/`None` — запрос не отправляется, но статус всё равно
+        `'ok'`. Без API-ключа возвращает `{'status': 'error'}`.
+        """
         if not self._key:
             return {'status': 'error'}
         result = {'status': 'ok'}
@@ -300,6 +386,13 @@ class BinanceAdapter(ExchangeAdapter):
         return result
 
     def get_balance(self) -> dict:
+        """Баланс USDT-монеты на Binance Futures.
+
+        Читает `/fapi/v2/balance` (signed) и выбирает запись `asset == 'USDT'`:
+        `total` = `balance`, `available` = `availableBalance`, `unrealized_pnl` =
+        `crossUnPnl`. В отличие от Bybit-ветки это баланс МОНЕТЫ, а не уровень счёта UTA.
+        Без ключа или при не-списочном ответе возвращает `{}`.
+        """
         if not self._key:
             return {}
         data = self._get('/fapi/v2/balance', signed=True)
@@ -313,6 +406,12 @@ class BinanceAdapter(ExchangeAdapter):
         }
 
     def get_bb(self, symbol: str, interval: str = "D", period: int = 20, std: float = 2.0) -> dict:
+        """Полосы Боллинджера по свечам Binance.
+
+        Берёт `period + 5` свечей и считает `_compute_bb()` по последним `period` закрытиям.
+        При пустом списке свечей возвращает `{}`, поэтому вызывающий код обязан проверять
+        результат. Побочных эффектов нет.
+        """
         klines = self.get_klines(symbol, interval, limit=period + 5)
         if not klines:
             return {}
@@ -353,6 +452,14 @@ class OKXAdapter(ExchangeAdapter):
         }
 
     def get_tickers(self) -> list[dict]:
+        """Тикеры USDT-свопов OKX в формате bybit-ws.
+
+        Читает `/api/v5/market/tickers?instType=SWAP` и оставляет только `USDT-SWAP`,
+        переименовывая `instId` в `symbol` (`BTC-USDT-SWAP` → `BTCUSDT`). `turnover24h`
+        берётся из `volCcy24h`, `fundingRate` отдаётся как есть. Если `open24h` равен 0,
+        в `price24hPcnt` попадёт `'0'` (falsy-ветка `and`), а не деление на ноль.
+        При HTTP != 200 список пуст. Побочных эффектов нет.
+        """
         r = self._client.get('/api/v5/market/tickers?instType=SWAP')
         data = r.json() if r.status_code == 200 else {}
         tickers = data.get('data', [])
@@ -365,6 +472,13 @@ class OKXAdapter(ExchangeAdapter):
         ]
 
     def get_klines(self, symbol: str, interval: str = "D", limit: int = 10) -> list[dict]:
+        """Свечи OKX, перевёрнутые в хронологический порядок.
+
+        Интервал транслируется по таблице (`D`→`1D`, `W`→`1W`, `4h`→`4H`, …), неизвестный
+        молча становится `1D`; `symbol` подменяется на `-USDT-SWAP`. OKX отдаёт свечи
+        новыми-первыми, поэтому применяется `reversed(candles)`. Поле объёма в контрактах
+        (c[6]) отбрасывается. При HTTP != 200 возвращает `[]`. Побочных эффектов нет.
+        """
         okx_interval = {'D': '1D', 'W': '1W', '4h': '4H', '1h': '1H', '15m': '15m', '5m': '5m'}.get(interval, '1D')
         okx_symbol = symbol.replace('USDT', '-USDT-SWAP')
         r = self._client.get(f'/api/v5/market/candles?instId={okx_symbol}&bar={okx_interval}&limit={limit}')
@@ -377,6 +491,13 @@ class OKXAdapter(ExchangeAdapter):
         ]
 
     def get_positions(self) -> dict[str, dict]:
+        """Открытые позиции OKX, только с ненулевым размером.
+
+        Без API-ключа сразу возвращает `{}` без сетевого запроса. Позиции с
+        `abs(pos) <= 0` пропускаются, `symbol` получается из `instId`. Сторона берётся
+        из `posSide` (`long` → `Buy`, иначе `Sell`); `stopLoss`/`takeProfit` всегда
+        пустые строки — OKX не отдаёт их в этом ответе. Побочных эффектов нет.
+        """
         if not self._key:
             return {}
         r = self._client.get('/api/v5/account/positions?instType=SWAP',
@@ -400,6 +521,15 @@ class OKXAdapter(ExchangeAdapter):
     def place_order(self, symbol: str, side: str, qty: float,
                     order_type: str = "Market", price: float | None = None,
                     reduce_only: bool = False) -> dict:
+        """Выставляет ордер на OKX — РЕАЛЬНАЯ отправка заявки на биржу.
+
+        Отправляет `POST /api/v5/trade/order` (подпись HMAC от `json.dumps(body)`) с
+        `tdMode='cross'`, `ordType=order_type.lower()` и `sz=str(qty)`. Без API-ключа
+        возвращает `{'status': 'error', 'reason': 'no API key'}` без сетевого вызова.
+        `reduce_only` принимается в сигнатуре, но в тело запроса НЕ попадает — флаг
+        игнорируется. `price=0` не считается ценой (falsy). `order_id` извлекается из
+        `data[0].ordId` до проверки `code`, поэтому при ошибке может быть `None`.
+        """
         if not self._key:
             return {'status': 'error', 'reason': 'no API key'}
         okx_symbol = symbol.replace('USDT', '-USDT-SWAP')
@@ -417,6 +547,15 @@ class OKXAdapter(ExchangeAdapter):
         return {'order_id': data.get('data', [{}])[0].get('ordId'), 'status': 'ok' if data.get('code') == '0' else 'error'}
 
     def set_trading_stop(self, symbol: str, side: str, sl: float | None = None, tp: float | None = None) -> dict:
+        """Ставит SL/TP алго-ордером OKX — меняет защитные ордера на бирже.
+
+        Отправляет `POST /api/v5/trade/order-algo` с `tdMode='cross'` и `posSide`,
+        выведенным из `side`. При `sl` в тело идут `slTriggerPx=str(sl)` и `slOrdPx`,
+        вычисленный от `sl` с зазором 1% (`sl*0.99` для Buy, `sl*1.01` для Sell);
+        при `tp` — `tpTriggerPx` и `tpOrdPx` без зазора. `sl`/`tp` равные 0 или `None`
+        в тело не попадают (falsy). Возвращает `{'status': 'ok'|'error'}` по `code == '0'`,
+        текст ошибки биржи не возвращается. Без ключа — `{'status': 'error'}`.
+        """
         if not self._key:
             return {'status': 'error'}
         okx_symbol = symbol.replace('USDT', '-USDT-SWAP')
@@ -434,6 +573,13 @@ class OKXAdapter(ExchangeAdapter):
         return {'status': 'ok' if data.get('code') == '0' else 'error'}
 
     def get_balance(self) -> dict:
+        """Баланс USDT-монеты на OKX.
+
+        Читает `/api/v5/account/balance` (signed), спускается в
+        `data[0].details` и выбирает запись `ccy == 'USDT'`: `total` = `eq`,
+        `available` = `availBal`, `unrealized_pnl` = `upl`. Это баланс МОНЕТЫ, а не
+        уровень счёта UTA (как в Bybit-ветке). Без ключа возвращает `{}`.
+        """
         if not self._key:
             return {}
         r = self._client.get('/api/v5/account/balance',
@@ -448,6 +594,12 @@ class OKXAdapter(ExchangeAdapter):
         }
 
     def get_bb(self, symbol: str, interval: str = "D", period: int = 20, std: float = 2.0) -> dict:
+        """Полосы Боллинджера по свечам OKX.
+
+        Берёт `period + 5` свечей и считает `_compute_bb()` по последним `period`
+        закрытиям (уже перевёрнутым в хронологический порядок внутри `get_klines`).
+        При пустом списке свечей возвращает `{}`. Побочных эффектов нет.
+        """
         klines = self.get_klines(symbol, interval, limit=period + 5)
         if not klines:
             return {}

@@ -10,6 +10,14 @@ except ImportError:  # standalone
 
 
 def load_json(path):
+    """Читает JSON-файл, молча возвращая `{}` при любой ожидаемой проблеме.
+
+    Перехватывает `FileNotFoundError` и `json.JSONDecodeError`, поэтому битый или
+    отсутствующий файл не отличаются от пустого: вызывающий код получает пустой словарь
+    и обычно сам восстанавливает значение по умолчанию. Прочие ошибки (например,
+    `PermissionError`, `IsADirectoryError`) пробрасываются наружу. Блокировки чтения здесь
+    нет — файл читается без `FileLock` в отличие от `save_json`. Побочных эффектов нет.
+    """
     try:
         with open(path) as f:
             return json.load(f)
@@ -18,10 +26,28 @@ def load_json(path):
 
 
 def save_json(path, data):
+    """Пишет JSON-файл под файловой блокировкой.
+
+    Берёт `FileLock(path + '.lock', timeout=5)` и внутри вызывает `safe_json_write()`,
+    который пишет через временный файл и делает `os.replace` — то есть атомарная замена,
+    НЕ durability: `fsync` есть только в append-ветке `file_utils.locked_open`, здесь его
+    нет. Если лок не взят за 5 секунд, будет `LockTimeout`; при падении процесса между
+    созданием `.tmp` и `os.replace` возможно осиротевший `.tmp` (`delete=False` без
+    try/finally). Побочный эффект — перезапись `path` и наличие рядом `.lock`-файла.
+    Возвращает `None`.
+    """
     lock = FileLock(path + '.lock', timeout=5)
     with lock:
         safe_json_write(str(path), data, indent=2)
 def check_position_changes(old, new):
+    """Сравнивает два снапшота позиций и описывает изменения словами.
+
+    Опирается на ключи-символы и поля `size`/`entry`: исчезнувший символ даёт `CLOSED`,
+    появившийся — `NEW`, а изменение `abs(size)` больше `0.001` — `ADD` (докупка) или
+    `REDUCE` (частичное закрытие). Изменения меньше порога считаются шумом и не попадают
+    в результат, поэтому округление размера до 3 знаков не порождает ложных событий.
+    Обе структуры только читаются. Возвращает список кортежей `(тип, symbol, текст)`.
+    """
     changes = []
     for sym in old:
         if sym not in new:

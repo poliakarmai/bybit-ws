@@ -61,6 +61,15 @@ class ExperimentStore:
 
     @property
     def conn(self) -> sqlite3.Connection:
+        """Ленивое соединение с `experiments.db` и инициализация схемы.
+
+        Создаётся при первом обращении и кешируется в `self._conn`. Фактические параметры:
+        `sqlite3.connect(..., check_same_thread=False)` плюс PRAGMA `journal_mode=WAL`,
+        `synchronous=NORMAL`, `busy_timeout=5000`, `foreign_keys=ON`, после чего
+        выполняется `executescript(SCHEMA)` и `commit()`. Параметр `check_same_thread=False`
+        лишь снимает проверку потока sqlite3 — потокобезопасность этим не обеспечивается,
+        её здесь никто не гарантирует. Побочный эффект — создание файла БД и таблиц.
+        """
         if self._conn is None:
             self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
             self._conn.execute("PRAGMA journal_mode=WAL")
@@ -99,6 +108,14 @@ class ExperimentStore:
 
     def get_experiment(self, name: str | None = None,
                        experiment_id: int | None = None) -> dict | None:
+        """Возвращает узел эксперимента по имени или по id.
+
+        Требуется ровно один из аргументов: если не передан ни `name`, ни `experiment_id`,
+        поднимается `ValueError("нужен name или experiment_id")`. Приоритет у `name` —
+        при одновременной передаче `experiment_id` игнорируется. Строка БД разворачивается
+        в словарь по именам колонок, а `params_json` дополнительно парсится в поле
+        `params`. Побочных эффектов нет; для отсутствующей записи возвращается `None`.
+        """
         if name is not None:
             row = self.conn.execute(
                 "SELECT * FROM experiment WHERE name=?", (name,)).fetchone()
@@ -115,6 +132,13 @@ class ExperimentStore:
         return d
 
     def set_status(self, experiment_id: int, status: str):
+        """Меняет статус эксперимента.
+
+        Выполняет `UPDATE experiment SET status=? WHERE id=?` и коммитит сразу, поэтому
+        изменение видно другим соединениям. Значение `status` не валидируется по списку
+        допустимых — принимается любая строка. Отсутствующий `experiment_id` не является
+        ошибкой: UPDATE просто затронет 0 строк. Побочный эффект — запись в БД.
+        """
         self.conn.execute(
             "UPDATE experiment SET status=? WHERE id=?", (status, experiment_id))
         self.conn.commit()
@@ -124,6 +148,14 @@ class ExperimentStore:
     def add_run(self, experiment_id: int, kind: str,
                 inputs_manifest: dict, metrics: dict,
                 verdict: str | None = None) -> int:
+        """Дописывает строку прогона в таблицу `run` и возвращает её id.
+
+        `kind` валидируется по `RUN_KINDS`, иначе поднимается `ValueError`. Словари
+        `inputs_manifest` и `metrics` сериализуются в JSON (`ensure_ascii=False`),
+        `created_at` ставится текущим `time.time()`. Запись append-only: существующие
+        прогоны не изменяются. Побочный эффект — INSERT и коммит в БД; при нарушении
+        `experiment_id REFERENCES experiment(id)` (с `foreign_keys=ON`) INSERT упадёт.
+        """
         if kind not in RUN_KINDS:
             raise ValueError(f"kind={kind!r} не из {RUN_KINDS}")
         self.conn.execute(
@@ -139,6 +171,14 @@ class ExperimentStore:
 
     def list_runs(self, experiment_id: int | None = None,
                   limit: int = 100) -> list[dict]:
+        """Возвращает последние прогоны, новые первыми.
+
+        При заданном `experiment_id` фильтрует по нему, иначе отдаёт прогоны всех
+        экспериментов; сортировка всегда `ORDER BY id DESC`, ограничение — `limit`
+        (по умолчанию 100). JSON-поля `inputs_manifest` и `metrics` разворачиваются
+        в словари, сырой `metrics_json` остаётся в записи рядом. Побочных эффектов нет;
+        для пустой выборки возвращается пустой список.
+        """
         q = "SELECT * FROM run"
         params: list = []
         if experiment_id is not None:
@@ -157,6 +197,14 @@ class ExperimentStore:
         return out
 
     def close(self):
+        """Закрывает соединение, если оно было открыто.
+
+        Проверяет `self._conn`: при `None` ничего не делает, поэтому повторный вызов
+        безопасен. После закрытия ссылка сбрасывается в `None`, и следующее обращение
+        к свойству `conn` откроет новое соединение с повторной инициализацией схемы.
+        Незакоммиченных изменений здесь не сохраняется — коммиты делают сами методы
+        записи. Побочный эффект — освобождение файлового дескриптора sqlite3.
+        """
         if self._conn:
             self._conn.close()
             self._conn = None

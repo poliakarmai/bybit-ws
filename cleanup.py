@@ -6,11 +6,27 @@ from .snapshot import load_json, save_json
 
 
 def get_ttl_for_grid(order):
+    """Возвращает TTL жизни лимитки в секундах по её виду.
+
+    Смотрит только поле `kind`: для `LIMIT_ENTRY` берётся
+    `GRID_TIMEOUTS['M5']`, для всех остальных видов — `GRID_TIMEOUTS['OTHER']`.
+    Остальные поля ордера (возраст, статус, символ) не учитываются.
+    Побочных эффектов нет, функция чистая и используется и в детекторе, и в алерте.
+    """
     if order['kind'] == 'LIMIT_ENTRY':
         return GRID_TIMEOUTS['M5']
     return GRID_TIMEOUTS['OTHER']
 
 def check_expired_orders(orders_now, prev_orders_snapshot, now_ts):
+    """Находит просроченные лимитки и запоминает их первое появление.
+
+    Рассматривает только `kind='LIMIT_ENTRY'` со статусом `New`/`PartiallyFilled`.
+    Возраст берётся из `first_seen` в `ORDERS_METADATA`, иначе из `o['createdTime']`;
+    если времени нет вовсе, ордер записывается в метаданные с `first_seen = now_ts`
+    и в этом проходе не отменяется. Параметр `prev_orders_snapshot` не используется.
+    Побочный эффект: перезапись `ORDERS_METADATA` через `save_json()` в любом случае.
+    Возвращает список `(symbol, orderId, key, age)` — сами ордера НЕ отменяет.
+    """
     to_cancel = []
     meta = load_json(ORDERS_METADATA)
     for key, o in orders_now.items():
@@ -38,6 +54,14 @@ def check_expired_orders(orders_now, prev_orders_snapshot, now_ts):
     return to_cancel
 
 def apply_cancel_expired(to_cancel):
+    """Отменяет просроченные лимитки на бирже по списку из `check_expired_orders`.
+
+    Необратимо: отменяет ордера на бирже вызовом `cancel_order(sym, oid)` и на каждой
+    итерации чистит запись из `ORDERS_METADATA` (отдельный load+save на ордер).
+    Пишет строку в лог и INFO-алерт на каждую отмену. Блокировок в самой функции нет —
+    сериализация только та, что даёт `save_json`/`FileLock` внутри. При исключении
+    от `cancel_order` цикл прерывается. Возвращает `None`.
+    """
     for sym, oid, key, age in to_cancel:
         log_event(f'⏰ Просрочен {sym}/{oid[:8]}: возраст {age//60}м')
         cancel_order(sym, oid)
@@ -89,6 +113,14 @@ def report_expired_orders(orders_now, now_ts):
 
 
 def clean_stale_orders(positions, orders):
+    """Снимает SL/TP-ордера, оставшиеся без позиции.
+
+    Необратимо: отменяет ордера на бирже вызовом `cancel_order(...)`. Считает «мусором»
+    только записи с `kind` в `('SL', 'TP')`, чей `symbol` отсутствует среди ключей
+    `positions`; лимитки входа (`LIMIT_ENTRY`) не трогает никогда. Метрики берутся из
+    `trigger` или `price` для человекочитаемой строки. Возвращает список отформатированных
+    сообщений об отменённых ордерах (пустой список — чистить было нечего).
+    """
     cleaned = []
     active_syms = set(positions.keys())
     for o in orders.values():
