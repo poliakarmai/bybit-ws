@@ -173,6 +173,15 @@ class TradingEnv(gym.Env):
         self.reset()
 
     def reset(self, seed=None, options=None):
+        """Начать новый эпизод и вернуть пару ``(observation, info)`` по gym-контракту.
+
+        Стартовый индекс выбирается случайно в окне
+        ``[start_idx, n_days - 60)`` через ``random.randint`` (глобальный
+        модуль ``random``, не ``np_random`` из ``super().reset``), позиция
+        обнуляется, ``total_pnl``/``trades``/``days_since_entry`` очищаются.
+        Побочно меняет всё состояние среды — после вызова ``step`` снова
+        разрешён.
+        """
         super().reset(seed=seed)
 
         self.idx = self.start_idx + random.randint(0, max(0, self.n_days - self.start_idx - 60))
@@ -216,6 +225,15 @@ class TradingEnv(gym.Env):
         return last_close, 'TIMEOUT', last_day - entry_day
 
     def step(self, action):
+        """Один день эпизода: применяет действие и возвращает ``(obs, reward, terminated, truncated, info)``.
+
+        Бросает ``RuntimeError``, если эпизод уже завершён (``self.done``) —
+        нужен ``reset()``. ``reward`` — PnL в процентах за вычетом 0.11%
+        комиссии на круг, при WAIT-е — штраф ``-0.01``; ``truncated`` всегда
+        ``False``. На последнем шаге (``idx >= n_days - max_hold_days``)
+        открытая позиция принудительно закрывается по последнему close с
+        меткой исхода ``EOS``.
+        """
         if self.done:
             raise RuntimeError("Episode is done. Call reset().")
 

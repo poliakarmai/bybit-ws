@@ -42,11 +42,27 @@ def stats(trades: list[dict]) -> dict[str, float]:
 
 
 def configs() -> list[dict]:
+    """Развернуть `GRID` в полный декартов список конфигов.
+
+    Возвращает `list[dict]`, где каждый элемент — `BASE`, перекрытый одной
+    комбинацией из `itertools.product(*(GRID[k] ...))` в порядке ключей `GRID`;
+    размер списка = произведение длин осей сетки (3×3×3 = 27). Чистая функция,
+    порядок обхода детерминирован, дубликатов не отбрасывает.
+    """
     keys = list(GRID)
     return [{**BASE, **dict(zip(keys, combo))} for combo in itertools.product(*(GRID[k] for k in keys))]
 
 
 def run_window(symbol: str, start_ms: int, end_ms: int, params: dict, interval: str = "D") -> dict[str, float]:
+    """Прогнать один конфиг на окне `[start_ms, end_ms)` и вернуть его метрики.
+
+    Свечи берёт через `engine.fetch_klines` (дисковый кэш, при промахе REST
+    Bybit), сделки — `engine.simulate` с балансом 1000.0 и
+    `{**engine.DEFAULT_PARAMS, **params}`; возвращает `stats(trades)`, то есть
+    `dict` с ключами `trades`, `net`, `wr`, `pf`. Если свечей нет — возвращает
+    нулевую заглушку `{"trades": 0, "net": 0.0, "wr": 0.0, "pf": 0.0}`, не
+    бросая исключение; сеть ходит только за кэш-промахами.
+    """
     klines = engine.fetch_klines(symbol, interval, start_ms, end_ms)
     if not klines:
         return {"trades": 0, "net": 0.0, "wr": 0.0, "pf": 0.0}
@@ -97,6 +113,15 @@ def walk_forward(symbol: str, days: int, folds: int, train_days: int, test_days:
 
 
 def main() -> None:
+    """CLI walk-forward по сетке: выбор конфига на train, замер на следующем OOS.
+
+    Данные: свечи `--symbol` за `--days` через `engine.fetch_klines` внутри
+    `walk_forward` (кэш на диске, иначе REST Bybit), сделки — `engine.simulate`
+    в памяти; сама `main` только разбирает аргументы. Печатает построчный
+    прогресс фолдов и сводку «выбор на train vs средний конфиг», либо JSON при
+    `--json`. Возвращает `None`; в state.db, файлы и ордера не пишет — весь
+    вывод в stdout, live-код и сервис не трогаются.
+    """
     ap = argparse.ArgumentParser(description="Walk-forward по сетке параметров")
     ap.add_argument("--symbol", default="SOLUSDT")
     ap.add_argument("--days", type=int, default=540, help="вся история под фолды")

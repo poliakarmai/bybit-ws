@@ -50,6 +50,15 @@ def get_post_entry_extremes(symbol, entry_ts):
 
 
 def main():
+    """Разобрать ``shadow_candidates.jsonl`` и напечатать исход каждого кандидата плюс сводку imbalance.
+
+    На каждого кандидата делает два HTTP-запроса к Bybit через ``bybit``:
+    дневную SMA20 как TP и 1h-свечи после входа; затем классифицирует
+    результат как ``TP``/``SL``/``open``/``no_data`` (SL = ``entry * 1.10``,
+    проверка TP идёт раньше SL). Пишет только в stdout, файлы не меняет;
+    при отсутствии файла печатает сообщение и возвращает ``None``. Сводка
+    усредняет ``ob_imbalance`` по исходам, пропуская записи без него.
+    """
     if not os.path.exists(LOG_FILE):
         print("shadow_candidates.jsonl пуст — нет данных.")
         return

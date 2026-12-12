@@ -241,6 +241,16 @@ class StateDB:
                   dca_count=0, partial_tp_count=0, exit_reason=None, hold_hours=None,
                   manual=0, leverage=None, external_id=None,
                   score=None, regime=None, funding=None, confluence=None):
+        """Вставить строку в trade_history и сразу закоммитить её.
+
+        Возвращает id вставленной строки (int из last_insert_rowid()), а не объект сделки.
+        closed_at по умолчанию — сентинел _NOW: аргумент не передан → int(time.time()),
+        явный None → NULL в БД, то есть позиция считается ещё открытой (по closed_at IS NULL
+        её ищут inc_dca_for_symbol/inc_partial_tp_for_symbol). entry_at=None заменяется
+        на текущее время, manual приводится к int, остальные поля пишутся как есть.
+        Повторный external_id упирается в уникальный индекс idx_trade_history_external_id
+        и даёт sqlite3.IntegrityError — здесь он не перехватывается. Запись идёт под self._lock.
+        """
         with self._lock:
             self.conn.execute("""INSERT INTO trade_history
                 (symbol, side, strategy, entry_price, exit_price, size, pnl, fees, entry_at, closed_at,
@@ -326,6 +336,13 @@ class StateDB:
             self.conn.commit()
 
     def get_trades(self, symbol=None, since=None, limit=100):
+        """Выбрать сделки из trade_history как список dict-ов (не sqlite3.Row).
+
+        symbol фильтрует по точному совпадению, since — по closed_at > ?, поэтому открытые
+        сделки с closed_at IS NULL под фильтр since не попадают. Сортировка closed_at DESC,
+        к ней применяется limit (по умолчанию 100, верхней границы нет).
+        Возвращает [] на пустой выборке; коммита не делает.
+        """
         q = "SELECT * FROM trade_history WHERE 1=1"
         params = []
         if symbol:
@@ -451,6 +468,13 @@ class StateDB:
     # ── x10 ────────────────────────────────────────────────────
 
     def save_x10_limits(self, date, strategy, data):
+        """Записать дневной лимит x10 в x10_limits и сразу закоммитить.
+
+        Ключ строки — пара (date, strategy), поэтому INSERT OR REPLACE перезаписывает запись
+        того же дня и стратегии целиком. Отсутствующие в data поля получают значения
+        по умолчанию: losses=0, pnl=0, stopped_at=None.
+        Счётчики не инкрементируются, а пишутся готовыми; возвращает None, запись под self._lock.
+        """
         with self._lock:
             self.conn.execute("""INSERT OR REPLACE INTO x10_limits (date, strategy, losses, pnl, stopped_at)
                 VALUES (?, ?, ?, ?, ?)""",
@@ -458,6 +482,12 @@ class StateDB:
             self.conn.commit()
 
     def get_x10_limits(self):
+        """Прочитать все лимиты x10 как dict вида {"<date>:<strategy>": row_dict}.
+
+        Ключ собирается склейкой date и strategy через двоеточие, при этом сам row_dict
+        содержит и date, и strategy. На пустой таблице возвращает {}, значения не
+        подменяются и не разбираются. Чтение идёт без self._lock, коммита не делает.
+        """
         rows = self.conn.execute("SELECT * FROM x10_limits").fetchall()
         result = {}
         for r in rows:
@@ -467,6 +497,13 @@ class StateDB:
         return result
 
     def save_x10_position(self, symbol, data):
+        """Сохранить x10-позицию в x10_positions (INSERT OR REPLACE по symbol) и закоммитить.
+
+        В колонки раскладываются strategy, entry_price, size, opened_at; если opened_at
+        в data отсутствует — подставляется int(time.time()). Весь data целиком уходит
+        в state_json через json.dumps, поэтому лишние ключи не теряются.
+        Возвращает None, запись идёт под self._lock.
+        """
         with self._lock:
             self.conn.execute("""INSERT OR REPLACE INTO x10_positions
                 (symbol, strategy, entry_price, size, opened_at, state_json)
@@ -476,10 +513,20 @@ class StateDB:
             self.conn.commit()
 
     def get_x10_positions(self):
+        """Прочитать все x10-позиции как dict symbol → row_dict.
+
+        state_json при чтении не парсится и остаётся исходной JSON-строкой — разбирать её
+        должен вызывающий. На пустой таблице возвращает {}, коммита не делает.
+        """
         rows = self.conn.execute("SELECT * FROM x10_positions").fetchall()
         return {r[0]: self._row_dict(r, "x10_positions") for r in rows}
 
     def remove_x10_position(self, symbol):
+        """Удалить строку x10_positions по symbol и сразу закоммитить.
+
+        Отсутствие такой позиции не ошибка: DELETE просто не трогает ни одной строки.
+        Возвращает None; сколько строк удалено, наружу не сообщается.
+        """
         with self._lock:
             self.conn.execute("DELETE FROM x10_positions WHERE symbol=?", (symbol,))
             self.conn.commit()
@@ -508,6 +555,12 @@ class StateDB:
         return max(0, row[0] - int(time.time()))
 
     def clear_cooldown(self, key):
+        """Снять кулдаун: удалить строку с данным key из cooldowns и закоммитить.
+
+        Если записи нет, DELETE ничего не меняет и исключения не будет. Возвращает None;
+        другие кулдауны не затрагиваются — в отличие от clean_expired_cooldowns,
+        который сносит все истёкшие разом.
+        """
         with self._lock:
             self.conn.execute("DELETE FROM cooldowns WHERE key=?", (key,))
             self.conn.commit()
@@ -542,12 +595,25 @@ class StateDB:
     # ── kv_store ───────────────────────────────────────────────
 
     def set_kv(self, key, value):
+        """Записать значение в kv_store (INSERT OR REPLACE по key) и сразу закоммитить.
+
+        Не-строковые значения предварительно сериализуются через json.dumps, а строки
+        пишутся как есть — поэтому get_kv вернёт для них ту же строку, а не разобранный объект.
+        Возвращает None, запись идёт под self._lock.
+        """
         with self._lock:
             self.conn.execute("INSERT OR REPLACE INTO kv_store (key, value) VALUES (?, ?)",
                               (key, json.dumps(value) if not isinstance(value, str) else value))
             self.conn.commit()
 
     def get_kv(self, key, default=None):
+        """Прочитать значение из kv_store по key.
+
+        Возвращает default, если ключа нет. Найденное значение прогоняется через json.loads,
+        поэтому dict/list/числа возвращаются разобранными; если строка не является валидным
+        JSON (JSONDecodeError) или значение не строка (TypeError), возвращается сырое
+        содержимое колонки. Чтение идёт без self._lock, коммита не делает.
+        """
         row = self.conn.execute("SELECT value FROM kv_store WHERE key=?", (key,)).fetchone()
         if not row:
             return default
@@ -690,6 +756,12 @@ class StateDB:
             self.conn.execute("VACUUM")
 
     def close(self):
+        """Закрыть соединение SQLite и обнулить его, чтобы следующий self.conn создал новое.
+
+        Коммита перед закрытием не делает: незакоммиченные изменения отбрасываются
+        (все пишущие методы коммитят сами). Повторный вызов безопасен — при
+        self._conn is None ничего не происходит.
+        """
         if self._conn:
             self._conn.close()
             self._conn = None
@@ -724,6 +796,13 @@ class AsyncStateDB:
         return self._db
 
     async def get_positions(self):
+        """Прочитать таблицу positions через собственное aiosqlite-соединение.
+
+        Возвращает список dict-ов (по одному на строку), а не dict symbol → data, как
+        одноимённый метод StateDB. Перед fetchall у соединения выставляется
+        row_factory = aiosqlite.Row, поэтому ключи dict — это имена колонок.
+        На пустой таблице — пустой список; на StateDB не делегирует.
+        """
         import aiosqlite
         db = await self._ensure_db()
         db.row_factory = aiosqlite.Row
@@ -750,6 +829,12 @@ class AsyncStateDB:
             await db.commit()
 
     async def update_position(self, symbol, data):
+        """Вставить или перезаписать одну позицию в positions (INSERT OR REPLACE по symbol).
+
+        Отсутствующие в data поля уходят как None, position_idx по умолчанию 0,
+        updated_at — int(time.time()). Коммит выполняется сразу после execute.
+        self._lock здесь не берётся (в отличие от save_positions), возвращает None.
+        """
         db = await self._ensure_db()
         await db.execute('''
             INSERT OR REPLACE INTO positions (symbol, side, entry, mark, size, leverage,
@@ -764,6 +849,13 @@ class AsyncStateDB:
         await db.commit()
 
     async def log_trade(self, symbol, side, strategy, entry_price, exit_price, size, pnl, fees=0):
+        """Дописать сделку в trade_history и сразу закоммитить.
+
+        Пишет только сокращённый набор колонок: symbol, side, strategy, entry_price,
+        exit_price, size, pnl, fees. closed_at = int(time.time()), а entry_at
+        записывается как NULL; остальные колонки получают значения по умолчанию схемы.
+        Возвращает None, id вставленной строки наружу не отдаётся.
+        """
         db = await self._ensure_db()
         now = int(time.time())
         await db.execute('''
@@ -773,6 +865,14 @@ class AsyncStateDB:
         await db.commit()
 
     async def get_metrics(self, date=None):
+        """Собрать дневную сводку по trade_history за date (по умолчанию сегодня, UTC).
+
+        Фильтр — date(closed_at, 'unixepoch') = date, то есть закрытые сделки этого дня.
+        Возвращает dict с ключами tp_real, sl_real, entry (счётчики int) и tp_list, sl_list
+        (списки {'symbol', 'pnl'}, pnl округлён до 4 знаков).
+        Сделки со side='Buy' считаются только в entry и в tp_real/sl_real не попадают;
+        среди остальных pnl > 0 идёт в tp_real, всё прочее (включая ноль) — в sl_real.
+        """
         if date is None:
             date = datetime.now(UTC).strftime('%Y-%m-%d')
         db = await self._ensure_db()
@@ -810,6 +910,13 @@ class AsyncStateDB:
         return result
 
     async def should_alert(self, key, cooldown_sec):
+        """Проверить дедупликацию алерта по key и при разрешении отметить его отправку.
+
+        Возвращает False, если в alert_dedup есть запись моложе cooldown_sec секунд,
+        и в этом случае ничего не пишет. Иначе делает INSERT OR REPLACE с текущим
+        int(time.time()) и коммитит, после чего возвращает True — то есть True уже
+        фиксирует факт алерта. На StateDB.should_alert не делегирует.
+        """
         db = await self._ensure_db()
         now = int(time.time())
         row = await db.execute('SELECT last_at FROM alert_dedup WHERE key = ?', (key,))
@@ -821,21 +928,44 @@ class AsyncStateDB:
         return True
 
     async def set_kv(self, key, value):
+        """Записать key в kv_store и сразу закоммитить, приводя значение через str(value).
+
+        В отличие от синхронного StateDB.set_kv здесь нет json.dumps: dict/list попадут
+        в колонку своим Python-представлением, и парного разбора в AsyncStateDB.get_kv тоже нет.
+        Возвращает None; на StateDB не делегирует, работает через своё aiosqlite-соединение.
+        """
         db = await self._ensure_db()
         await db.execute('INSERT OR REPLACE INTO kv_store (key, value) VALUES (?, ?)', (key, str(value)))
         await db.commit()
 
     async def get_kv(self, key, default=None):
+        """Прочитать kv_store[key] через aiosqlite и вернуть значение как есть.
+
+        Возвращает default, если ключа нет; json.loads не применяется, поэтому наружу уходит
+        ровно тот текст, что лежит в колонке — парной к set_kv этой же обёртки.
+        Коммита не делает, на StateDB.get_kv не делегирует.
+        """
         db = await self._ensure_db()
         row = await db.execute('SELECT value FROM kv_store WHERE key = ?', (key,))
         result = await row.fetchone()
         return result[0] if result else default
 
     async def vacuum(self):
+        """Выполнить VACUUM через aiosqlite, чтобы сжать файл базы.
+
+        Коммита и вызова StateDB.vacuum здесь нет — операция идёт на собственном соединении
+        обёртки; self._lock не берётся, возвращает None.
+        """
         db = await self._ensure_db()
         await db.execute('VACUUM')
 
     async def close(self):
+        """Закрыть aiosqlite-соединение и обнулить ссылку на него.
+
+        Коммита перед закрытием нет, поэтому незакоммиченные изменения теряются.
+        Повторный вызов безопасен: при self._db is None ничего не происходит,
+        а следующая операция создаст соединение заново через _ensure_db.
+        """
         if self._db:
             await self._db.close()
             self._db = None

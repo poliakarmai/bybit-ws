@@ -94,6 +94,11 @@ def _expires(days: int = 30) -> str:
     return (datetime.now() + timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
 
 def init_ton_db():
+    """Открывает БД счетов TON: ~/.local/share/gridsignal-bot/ton_invoices.db в режиме WAL.
+    Через CREATE TABLE IF NOT EXISTS заводит таблицу ton_invoices (invoice_id, user_id,
+    status, created_at), делает commit и возвращает открытое соединение — закрывать его
+    обязан вызывающий код. Хранит только идентификатор счёта CryptoBot и статус pending/paid.
+    """
     conn = sqlite3.connect(TON_INVOICES_DB, check_same_thread=False)
     conn.execute('PRAGMA journal_mode=WAL')
     conn.execute("""CREATE TABLE IF NOT EXISTS ton_invoices (
@@ -158,6 +163,12 @@ async def check_ton_payment(invoice_id: int) -> bool:
     return False
 
 def init_pro_db():
+    """Открывает БД подписок: ~/.local/share/gridsignal-bot/pro_users.db в режиме WAL.
+    Создаёт таблицу pro_users (user_id, username, paid_at, expires_at, active, charge_id)
+    и идемпотентно добивает колонку charge_id через ALTER TABLE — OperationalError
+    (колонка уже есть) глушится. Делает commit и возвращает открытое соединение,
+    закрывать соединение должен вызывающий код.
+    """
     conn = sqlite3.connect(PAYMENTS_DB, check_same_thread=False)
     conn.execute('PRAGMA journal_mode=WAL')
     conn.execute("""CREATE TABLE IF NOT EXISTS pro_users (
@@ -180,6 +191,11 @@ def activate_pro(user_id: int, username: str, charge_id: str = "") -> None:
     conn.close()
 
 def is_pro(user_id: int) -> bool:
+    """Проверяет активную Pro-подписку пользователя — только чтение.
+    Открывает pro_users.db и делает SELECT 1 FROM pro_users с условиями active=1 и
+    expires_at > datetime (now), затем сама закрывает соединение.
+    Возвращает True/False; commit не делает, исключения не перехватывает.
+    """
     conn = init_pro_db()
     row = conn.execute(
         "SELECT 1 FROM pro_users WHERE user_id=? AND active=1 AND expires_at > datetime('now')",
@@ -221,6 +237,13 @@ MAIN_KEYBOARD = ReplyKeyboardMarkup(
 # ═══════════════════════════════════════════════════════════════
 
 def init_db():
+    """Открывает основную БД: ~/.local/share/gridsignal-bot/users.db (WAL, каталог создаётся).
+    Через CREATE TABLE IF NOT EXISTS заводит users, events, signals, alerts и индексы
+    idx_events_ts/idx_events_user/idx_signals_ts, затем серией ALTER TABLE добивает колонки
+    signals.outcome/outcome_ts/pnl_pct/timeframe/user_id/mode, users.lang и alerts.bb_zone —
+    исключения ALTER глушатся, потому что миграция идемпотентна.
+    Делает один commit в конце и возвращает открытое соединение: его закрывает вызывающий.
+    """
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
     conn.execute('PRAGMA journal_mode=WAL')
@@ -283,6 +306,12 @@ def init_db():
 
 
 def get_user(conn, user_id: int) -> dict:
+    """Читает профиль из таблицы users (users.db); если строки нет — создаёт её.
+    Для существующего user_id возвращает dict: user_id, username, first_name, scans_today,
+    last_scan_ts (float), deposit (float), subscribed (int); None приводится к 0.
+    Если строки нет, делает INSERT INTO users (user_id) и commit, а затем отдаёт урезанный
+    dict без username/first_name — это видимая асимметрия контракта. Соединение не закрывает.
+    """
     row = conn.execute('SELECT user_id, username, first_name, scans_today, last_scan_ts, deposit, subscribed FROM users WHERE user_id = ?', (user_id,)).fetchone()
     if not row:
         conn.execute('INSERT INTO users (user_id) VALUES (?)', (user_id,))
@@ -296,6 +325,12 @@ def get_user(conn, user_id: int) -> dict:
 
 
 def log_event(conn, user_id: int, event: str, update: Update = None):
+    """Пишет строку в таблицу events (users.db) и коммитит одним commit.
+    INSERT содержит user_id, event и ts=time.time(); если передан Update с effective_user,
+    дополнительно выполняется UPDATE users по username/first_name через COALESCE, то есть
+    None из Telegram не затирает уже сохранённые значения. Ничего не возвращает и
+    соединение не закрывает.
+    """
     conn.execute('INSERT INTO events (user_id, event, ts) VALUES (?, ?, ?)', (user_id, event, time.time()))
     if update and update.effective_user:
         u = update.effective_user
@@ -305,6 +340,12 @@ def log_event(conn, user_id: int, event: str, update: Update = None):
 
 
 def check_scan_allowed(user: dict) -> tuple:
+    """Проверяет лимиты сканов по dict из get_user — без обращения к БД.
+    Возвращает (False, текст) при кулдауне SCAN_COOLDOWN (остаток секунд в тексте) или при
+    scans_today >= MAX_SCANS_PER_DAY, иначе (True, пустая строка).
+    Число сканов в тексте лимита зашито отдельной строкой и с константой не совпадает —
+    так и в коде. Счётчики функция не меняет, это делает update_scan_count.
+    """
     now = time.time()
     if now - user['last_scan_ts'] < SCAN_COOLDOWN:
         remaining = SCAN_COOLDOWN - int(now - user['last_scan_ts'])
@@ -514,6 +555,10 @@ def fetch_symbol_signal(symbol: str, interval: str = 'D', mode: str = 'long') ->
 # ═══════════════════════════════════════════════════════════════
 
 def get_lang(conn, user_id: int) -> str:
+    """Возвращает код языка пользователя из users.lang в users.db — только чтение.
+    SELECT lang FROM users WHERE user_id=?; если строки нет или значение пустое, отдаёт ru.
+    Commit не делает, соединение не открывает и не закрывает — conn приходит снаружи.
+    """
     row = conn.execute('SELECT lang FROM users WHERE user_id=?', (user_id,)).fetchone()
     return (row[0] if row and row[0] else 'ru')
 
@@ -838,6 +883,12 @@ def share_keyboard(symbol: str) -> InlineKeyboardMarkup:
 # ═══════════════════════════════════════════════════════════════
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработчик /start: регистрирует пользователя и присылает главное меню.
+    init_db → get_user (при первой встрече INSERT + commit), get_lang, log_event с событием
+    start (внутри свой commit), потом соединение закрывается и уходит reply_text
+    с t(start, lang) и MAIN_KEYBOARD. Любой ранний сбой до reply_text означает возврат None,
+    то есть пользователь не получит ничего: в PTB None — это «ответа нет».
+    """
     user = update.effective_user
     conn = init_db()
     get_user(conn, user.id)
@@ -851,6 +902,12 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработчик /help: присылает статичный текст справки v4.1 на языке пользователя.
+    До ответа открывает users.db, пишет событие help через log_event (commit внутри)
+    и закрывает соединение. Текст — две зашитые ветки en/ru: Bollinger Grid, скоринг из девяти
+    метрик, таймфреймы, зоны score, риск плеча x10 и дисклеймер.
+    Отправка идёт с parse_mode=MarkdownV2, поэтому разметка в строках обязательна.
+    """
     conn = init_db()
     lang = get_lang(conn, update.effective_user.id)
     log_event(conn, update.effective_user.id, 'help', update)
@@ -931,6 +988,12 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_rules(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработчик /rules: логирует событие rules в events (users.db, commit внутри log_event),
+    закрывает соединение и присылает статичный текст правил размещения ордеров.
+    Ни сделок, ни запросов к бирже не делает — только запись события и сообщение;
+    в тексте зашиты сроки жизни ордеров, условия снятия, действия при падении и росте,
+    риск-лимиты и напоминание не усреднять убытки.
+    """
     conn_tmp = init_db(); log_event(conn_tmp, update.effective_user.id, 'rules', update); conn_tmp.close()
     await update.message.reply_text(
         "📐 **Правила размещения ордеров**\n\n"
@@ -960,6 +1023,17 @@ async def cmd_rules(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_scan(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработчик /scan — основной скан сигналов; сам торговых ордеров НЕ выставляет.
+    Аргументы разбираются вручную: m5/3m/w, green (только BB<25 процентов), short, scalp,
+    mean_revert, funding, rotation, long; всё остальное считается тикером и получает суффикс USDT.
+    Сначала check_scan_allowed: при отказе приходит сообщение о кулдауне или дневном лимите,
+    и функция выходит, не тронув счётчик. Сигналы берутся из RPC через get_cached_scan
+    (gridsignal-bot.py:1125) — он кеширует ответ в памяти на CACHE_TTL и пишет сигналы в таблицу signals
+    через save_signals. При mode=rotation вместо скана зовутся fetch_positions и
+    check_funding_rotation и показываются кандидаты на ротацию фандинга.
+    В конце ответ редактируется (format_signal_full + share_keyboard), и только тогда
+    вызывается update_scan_count(conn, user_id) (gridsignal-bot.py:1145): счётчик растёт лишь после успешной выдачи.
+    """
     user_id = update.effective_user.id
     conn = init_db()
     user = get_user(conn, user_id)
@@ -1075,6 +1149,13 @@ async def cmd_scan(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ══ #5 /setrisk ══
 
 async def cmd_setrisk(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработчик /setrisk: записывает депозит в users.deposit, но денег не двигает.
+    Без аргумента показывает текущий депозит и 2 процента риска либо просит задать сумму;
+    нечисловое значение и сумма меньше 10 отбиваются отдельными сообщениями.
+    При успехе: UPDATE users SET deposit=? (gridsignal-bot.py:1190), затем log_event с событием setrisk
+    (gridsignal-bot.py:1191) и commit, после закрытия соединения — ответ t(deposit_set) с маржой 2 процента.
+    Только БД: ни одного ордера, ни одного запроса к бирже.
+    """
     user_id = update.effective_user.id
     args = context.args
     if not args:
@@ -1117,6 +1198,13 @@ async def cmd_setrisk(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ══ #4 /history ══
 
 async def cmd_history(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработчик /history: показывает последние 10 сигналов из таблицы signals — только чтение.
+    Запрос SELECT ts, symbol, score, price, entry, tp1, tp2, sl ... ORDER BY id DESC LIMIT 10
+    (gridsignal-bot.py:1214); каждому сигналу ставится эмодзи по score (>=7, >=5.5, иначе осторожно),
+    внизу кнопка «поделиться» для последнего сигнала: share_keyboard(rows[0][1]) (gridsignal-bot.py:1237).
+    Пустая таблица — отдельное сообщение t(history_empty). Пишется только событие history
+    в events; сделок не открывает и не закрывает.
+    """
     conn = init_db()
     user_id = update.effective_user.id
     lang = get_lang(conn, user_id)
@@ -1153,6 +1241,12 @@ async def cmd_history(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ══ #2 /subscribe ══
 
 async def cmd_subscribe(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработчик /subscribe (он же /pro): витрина подписки. Только чтение БД и ответ.
+    Если is_pro() истинно — сообщение об активном Pro и инлайн-кнопки scan/status,
+    иначе прайс с кнопками pro_buy (Telegram Stars, PRO_PRICE_STARS) и pro_buy_ton (CryptoBot).
+    Счёт не выставляет и оплату не запускает — это делает button_handler по callback_data;
+    соединение от init_db здесь не закрывается.
+    """
     user_id = update.effective_user.id
     lang = get_lang(init_db(), user_id)
 
@@ -1185,6 +1279,11 @@ async def cmd_subscribe(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработчик /status: показывает статус Pro из pro_users.db — только чтение.
+    SELECT paid_at, expires_at, active по user_id, соединение закрывается сразу после запроса.
+    При active=1 отдаёт первые 10 символов дат оплаты и истечения, иначе сообщение об
+    отсутствии подписки со ссылкой на /subscribe. Commit не делает, подписку не меняет.
+    """
     user_id = update.effective_user.id
     conn = init_pro_db()
     row = conn.execute(
@@ -1409,6 +1508,15 @@ async def send_daily_digest(context: ContextTypes.DEFAULT_TYPE):
 # ══ #3 /alert ══
 
 async def cmd_alert(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработчик /alert: создаёт или переактивирует алерт в таблице alerts (users.db).
+    Без аргументов отдаёт список активных алертов с инлайн-кнопками delalert:<SYMBOL>.
+    С аргументом: тикер дополняется до ...USDT, зона берётся из аргумента bbNN (по умолчанию 25),
+    проверяется лимит MAX_ALERTS_PER_USER, символ валидируется _valid_symbol, а Lower BB и
+    текущая BB-позиция тянутся подпроцессом BYBIT_CLI bb в отдельном потоке (asyncio.to_thread).
+    Дальше либо UPDATE alerts SET active=1, lower_bb, bb_zone (gridsignal-bot.py:1603), либо
+    INSERT INTO alerts (gridsignal-bot.py:1607), затем log_event и commit. Ответ содержит зону, Lower BB
+    и точку входа минус 3 процента. Ордера не выставляет — только запись в БД.
+    """
     user_id = update.effective_user.id
     args = context.args
 
@@ -1520,6 +1628,12 @@ print(f"{{lower}}\\n{{pos}}")
 
 
 async def cmd_delalert(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработчик /delalert: мягко отключает алерт, выставляя active=0 в таблице alerts.
+    Без аргумента присылает инлайн-клавиатуру из активных символов (callback delalert:<SYM>)
+    либо сообщение, что алертов нет — в этой ветке lang используется до вычисления.
+    С аргументом: UPDATE alerts SET active=0 WHERE user_id=? AND symbol=? + commit,
+    затем ответ t(alert_disabled). Строки не удаляются, ордера не трогаются.
+    """
     user_id = update.effective_user.id
     args = context.args
     if not args:
@@ -2021,6 +2135,15 @@ async def cmd_horoscope(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработчик /stats: считает статистику по users.db — только чтение, commit нет.
+    Обычному пользователю отдаёт персональный блок: число событий scan, число его сигналов
+    с непустым outcome, винрейт по TP1/TP2, средний/лучший/худший pnl_pct, средний score
+    и число активных алертов; соединение закрывается после всех запросов.
+    Админу (user_id == GRIDSIGNAL_ADMIN_ID) показывает сводку по всей базе: пользователи,
+    активность за 7/30 дней, сканы, подписки, алерты, бинарный и PnL-взвешенный винрейт,
+    медианный и средний PnL, среднее время до TP, топ-5 юзеров и тикеров, лучший и худший сигнал.
+    Ни сделок, ни записи в БД не делает.
+    """
     user_id = update.effective_user.id
     is_admin = user_id == GRIDSIGNAL_ADMIN_ID
     conn = init_db()
@@ -2338,6 +2461,11 @@ async def cmd_chart(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ══ Обработчик инлайн-кнопок (язык) ══
 
 async def lang_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Callback-хендлер кнопок lang:<ru|en>: переключает язык интерфейса.
+    Сначала отвечает на callback (query.answer), берёт язык из query.data после двоеточия,
+    затем UPDATE users SET lang=? + commit, закрывает соединение и переписывает сообщение
+    на t(lang_set) через query.edit_message_text. Значение языка не валидируется.
+    """
     query = update.callback_query
     await query.answer()
     user_id = update.effective_user.id
@@ -2353,6 +2481,11 @@ async def lang_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def delalert_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Callback-хендлер кнопок delalert:<SYMBOL>: выключает конкретный алерт пользователя.
+    После query.answer символ берётся из query.data (split по первому двоеточию), затем
+    UPDATE alerts SET active=0 WHERE user_id=? AND symbol=? + commit и close.
+    Язык читается из БД до обновления, ответ приходит через query.edit_message_text(t(alert_disabled)).
+    """
     query = update.callback_query
     await query.answer()
     user_id = update.effective_user.id
@@ -2370,6 +2503,12 @@ async def delalert_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ══ /lang — смена языка ══
 
 async def cmd_lang(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработчик /lang: показывает или меняет язык пользователя (users.lang в users.db).
+    Без аргумента присылает текущий язык и инлайн-кнопки lang:ru / lang:en; с аргументом
+    распознаёт ru/рус/русский и en/eng/english, на непонятное отвечает подсказкой, не меняя БД.
+    При успехе: UPDATE users SET lang=? + commit, затем ответ t(lang_set).
+    В ветке с нераспознанным аргументом соединение тоже закрывается, но без записи и commit.
+    """
     user_id = update.effective_user.id
     args = context.args
 
@@ -2427,6 +2566,15 @@ async def handle_dex_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def handle_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Роутер обычного текста с ReplyKeyboard: превращает нажатие кнопки в вызов команды.
+    Если update.message пуст или без text (стикер, фото, правка), сразу возвращает None —
+    в PTB это значит, что пользователь не получит никакого ответа.
+    В режиме context.user_data[awaiting_dex] свободный текст уходит в _do_dex_search и флаг
+    сбрасывается; иначе по точному совпадению текста кнопки вызываются cmd_scan (с подставленным
+    context.args: short/green/scalp/mean_revert/funding/rotation/long), cmd_lang, cmd_rules,
+    cmd_help, cmd_history, cmd_alert, cmd_contact, cmd_fear, cmd_horoscope, cmd_subscribe, cmd_dex_start.
+    Сам в БД не пишет и ордеров не ставит — всё делают вызванные команды.
+    """
     if not update.message or not update.message.text:
         return  # стикер, фото, edit — игнорируем
     text = update.message.text
@@ -2567,6 +2715,12 @@ async def _do_dex_search(update: Update, query: str):
 
         # Сортируем уникальные пары по объёму × ликвидность (настоящая активность), берём топ-1
         def real_score(p):
+            """Ключ сортировки пар DexScreener: объём24ч умножить на корень из ликвидности в USD.
+            Берёт p[liquidity][usd] и p[volume][h24]; отсутствующие значения считаются 0, поэтому
+            пара без ликвидности получает ключ 0 (корень из нуля), отрицательным ключ не бывает.
+            Используется как key в sorted(..., reverse=True), то есть первыми идут пары с наибольшим
+            произведением: объём весит линейно, ликвидность — как sqrt, поэтому объём важнее.
+            """
             liq = p.get('liquidity', {}).get('usd', 0)
             vol = p.get('volume', {}).get('h24', 0)
             return vol * (liq ** 0.5)  # объём важнее ликвидности
@@ -2618,6 +2772,15 @@ async def _do_dex_search(update: Update, query: str):
 # ═══════════════════════════════════════════════════════════════
 
 def main():
+    """Точка входа: собирает Application python-telegram-bot и запускает long polling.
+    Берёт токен бота, при пустом печатает ошибку и делает sys.exit(1); затем init_db,
+    reset_daily_counts и close. Регистрирует CommandHandler для команд, CallbackQueryHandler
+    для pro_buy/scan/status, lang: и delalert:, платежи (PreCheckoutQueryHandler и
+    SUCCESSFUL_PAYMENT), инлайн-запросы и текстовый handle_buttons.
+    Планировщик ставит задачи: дневной дайджест, сброс счётчиков в полночь и каждый час,
+    депровижнинг Pro каждые 30 минут, проверку алертов каждые 2 минуты, проверку исходов раз в час.
+    В конце добавляет обработчик ошибок и вызывает app.run_polling() — блокирующий вызов.
+    """
     token = os.environ.get('GRIDSIGNAL_BOT_TOKEN')
     if not token:
         print("❌ GRIDSIGNAL_BOT_TOKEN не задан.")

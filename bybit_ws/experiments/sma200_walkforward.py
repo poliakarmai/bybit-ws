@@ -122,6 +122,17 @@ def _row(name: str, s: dict) -> None:
 
 
 def main() -> None:
+    """Split-half эксперимент SMA200-гейта по BTC-режиму, только stdout.
+
+    Данные: свечи шести символов `SYMBOLS` (и `REGIME_SYMBOL` для режима) за
+    `DAYS` дней через `engine.fetch_klines` — дисковый кэш, при промахе REST
+    Bybit; сделки — `engine.simulate` с `DEFAULT_PARAMS` в памяти. Печатает
+    таблицу по (side, regime), сравнение ungated vs gated на всей книге и
+    отдельно на двух половинах окна по `entry_time`, затем вердикт
+    «устойчиво/не устойчиво». Боевую `state.db`, live-код и сервис не трогает,
+    файлов не пишет, возвращает `None`; если сделок или свечей BTC нет —
+    просто печатает сообщение и выходит.
+    """
     end_ms = engine.resolve_end_ms(None)
     start_ms = end_ms - int(timedelta(days=DAYS).total_seconds() * 1000)
 

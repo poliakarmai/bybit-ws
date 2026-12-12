@@ -443,6 +443,13 @@ def _label_regime(closes, highs, lows, start_idx, lookahead=LOOKAHEAD):
 
 if HAS_TORCH:
     class LSTMModel(nn.Module):
+        """Классификатор режима рынка: LSTM по последовательности признаков + MLP-голова.
+
+        Объявлен только под ``if HAS_TORCH``, то есть без установленного torch
+        имени в модуле нет. Вход ожидается ``(batch, seq_len, N_FEATURES)``,
+        выход — сырые логиты на ``N_CLASSES`` классов (без softmax).
+        """
+
         def __init__(self, input_size=N_FEATURES, hidden_size=64, num_layers=2, num_classes=N_CLASSES, dropout=0.3):
             super().__init__()
             self.lstm = nn.LSTM(input_size, hidden_size, num_layers,
@@ -453,6 +460,13 @@ if HAS_TORCH:
             self.fc2 = nn.Linear(32, num_classes)
 
         def forward(self, x):
+            """Прямой проход: ``(batch, seq_len, input_size)`` → логиты ``(batch, num_classes)``.
+
+            Из выхода LSTM берётся только последний временной шаг
+            (``lstm_out[:, -1, :]``), затем fc1 → ReLU → dropout → fc2.
+            Softmax внутри нет: возвращаются сырые логиты, поэтому для
+            вероятностей их нужно нормировать снаружи.
+            """
             # x: (batch, seq_len, input_size)
             lstm_out, (_hn, _cn) = self.lstm(x)
             last_out = lstm_out[:, -1, :]  # последний временной шаг
@@ -569,15 +583,36 @@ class FeatureScaler:
         self.max_ = None
 
     def fit(self, X):
+        """Запомнить min/max по осям (0, 1) — по всем сэмплам и шагам сразу.
+
+        Мутирует состояние объекта (``self.min_``, ``self.max_``), ничего не
+        возвращая. Где ``max_ == min_`` (константный признак), ``max_``
+        сдвигается на +1, чтобы ``transform`` не делил на ноль; исходный
+        разброс такого признака теряется.
+        """
         self.min_ = np.min(X, axis=(0, 1))
         self.max_ = np.max(X, axis=(0, 1))
         # Избегаем деления на ноль
         self.max_[self.max_ == self.min_] = self.min_[self.max_ == self.min_] + 1
 
     def transform(self, X):
+        """Отмасштабировать ``X`` по сохранённым ``min_``/``max_`` в диапазон [0, 1].
+
+        Возвращает новый массив, состояние объекта не меняет. Требует
+        предварительного ``fit``/``fit_transform``: пока ``min_`` и ``max_``
+        равны ``None``, вычитание упадёт с ``TypeError`` — проверки на
+        «необученный» скейлер нет.
+        """
         return (X - self.min_) / (self.max_ - self.min_)
 
     def fit_transform(self, X):
+        """``fit`` + ``transform`` за один вызов: обучает скейлер на ``X`` и он же возвращает нормированный ``X``.
+
+        Побочный эффект — мутация ``self.min_``/``self.max_``. Так как
+        параметры берутся с того же массива, что и преобразуется, выход
+        всегда укладывается в [0, 1] на обучающих данных (в отличие от
+        ``transform`` на новых данных).
+        """
         self.fit(X)
         return self.transform(X)
 

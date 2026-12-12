@@ -108,6 +108,20 @@ class PaperExchange:
             pos['sl'] = round(target, 6)
 
     def open_long(self, price: float, sl: float, tp: float | None, qty: float, entry_time: int):
+        """Открывает виртуальный LONG в бумажном портфеле (биржа не задействована).
+
+        Мутирует объект: списывает `entry_fee = qty * price * MAKER_FEE` с
+        `self.balance`, копит её в `self._commission_paid`, перезаписывает
+        `self.position` целиком (`side='Buy'`) и приравнивает `self.equity`
+        к `self.balance`. Комиссия входа считается по maker-ставке — как
+        PostOnly-вход в авто-ветке.
+
+        Всегда возвращает `True`, поэтому проверить отказ по нему нельзя.
+        Существующая позиция НЕ проверяется и молча затирается: повторный
+        `open_long`/`open_short` без закрытия теряет предыдущую сделку и её
+        `entry_fee`, уже списанную из баланса. `qty` берётся как есть и на
+        баланс не сверяется — отрицательный баланс не блокируется.
+        """
         entry_fee = qty * price * MAKER_FEE  # PostOnly-вход: maker, без проскальзывания
         self.balance -= entry_fee
         self._commission_paid += entry_fee
@@ -120,6 +134,18 @@ class PaperExchange:
         return True
 
     def open_short(self, price: float, sl: float, tp: float | None, qty: float, entry_time: int):
+        """Открывает виртуальный SHORT в бумажном портфеле (биржа не задействована).
+
+        Полная зеркальная копия `open_long` с `side='Sell'` и той же
+        maker-моделью комиссии: `entry_fee = qty * price * MAKER_FEE`
+        списывается с `self.balance`, копится в `self._commission_paid`,
+        `self.equity` приравнивается к балансу. Реальный ордер не отправляется,
+        маржа и плечо не проверяются.
+
+        Всегда возвращает `True`; отсутствие денег или уже открытая позиция
+        не диагностируются — `self.position` перезаписывается молча, а
+        отрицательный `self.balance` остаётся как есть.
+        """
         entry_fee = qty * price * MAKER_FEE  # PostOnly-вход: maker, без проскальзывания
         self.balance -= entry_fee
         self._commission_paid += entry_fee
@@ -283,6 +309,19 @@ def score_coin(bb_data: dict, volume_24h: float, closes: list[float], side: str 
 
 @dataclass
 class PaperResult:
+    """Сводка одного прогона бэктеста: итоговые метрики и список сделок.
+
+    Заполняется в `run_backtest` и только читается в `main`; сеть и БД здесь
+    не трогаются. Поля-числа — уже посчитанные агрегаты (`final_equity`,
+    `total_trades`, `win_rate`, `total_pnl_pct`, `max_drawdown_pct`,
+    `sharpe_ratio`, `profit_factor`, `avg_win_pct`, `avg_loss_pct`), а `trades`
+    и `equity_curve` — списки «как есть», без валидации на пустоту.
+
+    Причуда: это обычный `@dataclass` без проверок, поэтому метрики, которые
+    не удалось посчитать (например, Sharpe при нулевой дисперсии или
+    `profit_factor` без убытков), заполняются вызывающим кодом без контроля —
+    доверять значениям можно ровно настолько, насколько надёжен источник свечей.
+    """
     symbol: str
     days: int
     interval: str
@@ -473,6 +512,20 @@ def run_backtest(symbol: str, days: int = 30, interval: str = 'D',
 # ═══════════════════════════════════════════════════════════
 
 def main():
+    """CLI бэктеста Bollinger Grid: печатает статистику прогона в stdout.
+
+    Сетевой вызов только на чтение — `run_backtest()` дёргает
+    `GET /v5/market/kline` через `bybit` (paper_trade.py:324); реальные ордера
+    не ставятся, `state.db` не пишется, на диск ничего не сохраняется. Вся
+    симуляция живёт в объекте `PaperResult` и теряется по выходе.
+
+    Возвращает None. `--json` печатает машиночитаемый результат вместо
+    человекочитаемого, `--balance`/`--risk`/`--rr` попадают в `run_backtest`
+    как есть (диапазон не валидируется). Если биржа вернула не `retCode == 0`,
+    `run_backtest` пишет `log_event` и обрывает сбор свечей — `main` при этом
+    не падает и напечатает отчёт по неполной истории, то есть «успешный»
+    вывод не гарантирует, что данных хватило на весь период `--days`.
+    """
     parser = argparse.ArgumentParser(description='Paper Trading — бэктест Bollinger Grid')
     parser.add_argument('symbol', help='Тикер (SOLUSDT, BTCUSDT, ...)')
     parser.add_argument('--days', type=int, default=30, help='Глубина истории')

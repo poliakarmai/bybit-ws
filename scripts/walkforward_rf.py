@@ -131,6 +131,17 @@ def walk_forward_validate(trades: list, gap_days: int = 30):
 
 
 def main():
+    """Walk-forward валидация RF-модели: читает state.db, пишет JSON-отчёт.
+
+    Читает `trade_history` обычным (НЕ read-only) подключением
+    `sqlite3.connect(str(STATE_DB))` в `load_trades`, обучает
+    `RandomForestClassifier` через `walk_forward_validate` и печатает метрики.
+    Пишет файл `~/.local/share/bybit-ws/rf_walkforward.json` через
+    `safe_json_write` и выходит с `sys.exit(0)` при вердикте PASS, иначе
+    `sys.exit(1)` (в том числе когда сделок нет или классов меньше двух).
+    Ордеров не выставляет. Примечание: подключение к живой БД — на запись
+    открытое, но фактически выполняется только SELECT.
+    """
     print('🔍 Walk-Forward валидация RF...')
     trades = load_trades()
     if not trades:

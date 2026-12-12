@@ -75,6 +75,13 @@ def train(symbols=('BTCUSDT', 'ETHUSDT'), days=365, timesteps=100_000):
 
     # Создаём среды
     def make_env(data, idx):
+        """Фабрика thunk-обёрток для ``SubprocVecEnv``: данные → ``_init()`` → ``Monitor(TradingEnv)``.
+
+        Возвращает функцию без аргументов, как требует векторизация SB3;
+        параметры ``tp_pct=5.0``, ``sl_pct=3.0``, ``max_hold_days=14``
+        захардкожены. Аргумент ``idx`` в теле не используется — среда
+        создаётся только из ``data``.
+        """
         def _init():
             env = TradingEnv(data, tp_pct=5.0, sl_pct=3.0, max_hold_days=14)
             return Monitor(env)

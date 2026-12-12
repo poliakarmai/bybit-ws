@@ -50,6 +50,17 @@ def record_alert(level, is_false=False, symbol=None):
     safe_json_write(METRICS_FILE, metrics)
 
 def record_auto_entry(placed=False, filled=False, pnl=0.0, symbol=None):
+    """Учесть авто-вход в счётчиках текущей UTC-даты и сохранить metrics.json.
+
+    Данные живут в файле ``METRICS_FILE``, а не в памяти: функция читает его
+    через ``_load_metrics()`` (пустой dict при отсутствии/битом JSON),
+    инкрементит ``auto_entry_placed``/``auto_entry_filled``, накапливает
+    ``auto_entry_pnl`` и дописывает тикер без суффикса ``USDT`` в
+    ``entry_coins`` (только при ``filled``, без дублей). Запись — через
+    ``safe_json_write``, то есть перезапись файла целиком; конкурентная
+    запись из другого процесса может потерять чужое обновление — блокировки
+    здесь нет.
+    """
     metrics = _load_metrics()
     today = _today_key()
     if today not in metrics:
@@ -89,11 +100,25 @@ def ensure_today():
         safe_json_write(METRICS_FILE, metrics)
 
 def get_metrics():
+    """Вернуть метрики только за текущую UTC-дату (``{}`` если записи нет).
+
+    Читает файл ``METRICS_FILE`` на каждый вызов и возвращает вложенный
+    словарь дня, а не весь файл и не копию — изменять его на месте бессмысленно,
+    пока не сохранён через ``safe_json_write``. Ошибки чтения/парсинга
+    проглатываются в ``_load_metrics()`` и дают пустой результат.
+    """
     metrics = _load_metrics()
     today = _today_key()
     return metrics.get(today, {})
 
 def print_metrics():
+    """Напечатать сводку метрик за текущую UTC-дату в stdout.
+
+    Побочных эффектов, кроме печати, нет: файл не пишется и не меняется.
+    Отсутствующие ключи подставляются нулями через ``m.get(...)``; средний
+    PnL авто-входа печатается только при ``auto_entry_filled > 0`` — защита
+    от деления на ноль.
+    """
     m = get_metrics()
     print(f"📊 Метрики за {_today_key()}:")
     print(f"   TP: {m.get('tp_real',0)} реальных / {m.get('tp_false',0)} ложных")

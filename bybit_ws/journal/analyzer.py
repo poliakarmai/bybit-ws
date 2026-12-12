@@ -94,6 +94,14 @@ class JournalProfile:
     roundtrips_sample: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
+        """Отдаёт плоский dict для сериализации профиля журнала.
+        Возвращает ключи `total_trades`, `total_roundtrips`, `avg_hold_hours`, `win_rate`,
+        `profit_loss_ratio`, `total_pnl`, `max_drawdown`, `top_symbols` и `roundtrips_sample`.
+        Числа округляются: `avg_hold_hours` до 1 знака, `win_rate` до 3,
+        `profit_loss_ratio`/`total_pnl`/`max_drawdown` до 2; `roundtrips_sample` обрезается
+        до первых 5 элементов. Поле `per_symbol` в результат не попадает, списки передаются
+        по ссылке, без копирования.
+        """
         return {
             "total_trades": self.total_trades,
             "total_roundtrips": self.total_roundtrips,
@@ -116,6 +124,11 @@ class BiasReport:
     metrics: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        """Разворачивает диагноз в плоский dict: поля диагноза плюс его метрики.
+        Возвращает `name`, `severity`, `evidence` и затем `**self.metrics` на верхнем уровне.
+        Из-за такого порядка ключи из `metrics` с именами `name`, `severity` или `evidence`
+        перезапишут базовые поля. Побочных эффектов нет.
+        """
         return {
             "name": self.name,
             "severity": self.severity,

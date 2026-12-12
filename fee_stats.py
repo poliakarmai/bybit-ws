@@ -64,6 +64,17 @@ def summarize(orders, executions):
     maker = [e for e in opens if str(e.get('isMaker')).lower() == 'true']
 
     def fee(rows):
+        """Суммирует комиссию по списку исполнений или заявок.
+
+        Для каждой строки берётся `cumExecFee`, а если его нет или он
+        нулевой/пустой — `execFee` (выражение `r.get('cumExecFee') or
+        r.get('execFee') or 0`). Это важно: `0` и `'0'` считаются отсутствием
+        значения, поэтому нулевая накопленная комиссия подменяется полевой.
+        Отсутствие обоих полей даёт `0`, а не ошибку.
+
+        Возвращает `float` — сумму как есть, без округления. Ожидается список
+        словарей; строковое значение вместо числа упадёт на `float(...)`.
+        """
         return sum(float(r.get('cumExecFee') or r.get('execFee') or 0) for r in rows)
 
     return {
@@ -104,6 +115,21 @@ def account_totals(days=30):
 
 
 def run(days=30):
+    """Печатает статистику входов за период и возвращает те же цифры словарём.
+
+    Сеть только на чтение: `_paged('/v5/order/history', days)` и
+    `_paged('/v5/execution/list', days, limit=100)` (строка 107) тянут историю
+    заявок и исполнений страницами; ордера не ставятся, `state.db` и файлы
+    не пишутся — единственный побочный эффект это `print` в stdout.
+
+    Возвращает dict из `summarize(...)` с ключами `orders`, `entry_orders`,
+    `limit_entries`, `limit_filled`, `limit_cancelled`, `fill_rate`, `tif`,
+    `limit_entry_fee`, `executions`, `opening_executions`, `maker_executions`,
+    `maker_share`, `opening_fee`, `avg_open_fee`. Причуда: при отсутствии
+    лимитных входов или открывающих исполнений деления защищены и дают `0.0`,
+    то есть `fill_rate = 0.0` означает и «ни одного лимита», и «лимиты не
+    исполнились» — различить по возврату нельзя.
+    """
     s = summarize(_paged('/v5/order/history', days), _paged('/v5/execution/list', days, limit=100))
     print(f'=== входы за {days} дн.')
     print(f"заявок {s['orders']}, из них на открытие {s['entry_orders']} "
@@ -117,6 +143,20 @@ def run(days=30):
 
 
 def run_total(days=30):
+    """Печатает денежные итоги счёта за период из `transaction-log`.
+
+    Только чтение: `account_totals(days)` ходит в transaction-log биржи
+    (это `GET /v5/account/transaction-log`), ордера не трогаются, БД
+    и файлы не пишутся. Вывод — три строки в stdout.
+
+    Возвращает тот же dict, что и `account_totals`: `records`, `gross`
+    (`Σ cashFlow`, грязный PnL без комиссий), `net` (`Σ change`, уже минус
+    комиссии открытия и закрытия), `fees` (разница `cashFlow − change`,
+    положительная как стоимость) и `funding` (`Σ change` записей
+    SETTLEMENT). Три потока нельзя складывать вслепую: `net` уже включает
+    комиссии, поэтому «PnL аккаунта» = `net` + `funding`, а не `gross − fees +
+    funding` повторно.
+    """
     t = account_totals(days)
     print(f'=== счёт за {days} дн. (transaction-log, {t["records"]} записей TRADE)')
     print(f"gross (cashFlow) ${t['gross']:+.2f}  net (change) ${t['net']:+.2f}")

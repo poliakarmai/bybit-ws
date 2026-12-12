@@ -114,6 +114,15 @@ def should_alert(entries: int, n_blocks: int, min_blocks: int) -> bool:
 
 def build_report(hours: int, min_blocks: int, db_path: Path | None = None,
                  log_path: Path | None = None, now: datetime | None = None) -> dict:
+    """Собрать отчёт за окно ``hours``: авто-входы из БД против блокировок из events.log.
+
+    Читает хвост лога (``tail_lines``, не файл целиком) через ``scan_log`` и
+    считает ``trade_history.entry_at >= since`` read-only подключением
+    (``mode=ro``), отсутствующий файл БД даёт 0. Возвращает словарь с
+    ``entries``, ``blocks``, топ-3 причинами блокировки и флагом ``alert``
+    (``entries == 0 and blocks >= min_blocks``) — сам ничего не пишет и не
+    отправляет; ``now`` подменяем для тестов.
+    """
     now = now or datetime.now(UTC)
     since = now - timedelta(hours=hours)
     lines = tail_lines(Path(log_path or EVENTS_LOG_PATH))
@@ -147,6 +156,14 @@ def format_alert(rep: dict) -> str:
 
 
 def main(argv=None) -> int:
+    """CLI-обёртка: строит отчёт, печатает его и при ``alert`` шлёт Telegram-алерт.
+
+    Вывод — JSON при ``--json``, иначе читаемый текст с словом ``ALERT``/``ok``.
+    Отправка выполняется только если ``report['alert']`` и не ``--dry-run``:
+    ``watchdog.py:169`` вызывает ``send_telegram_alert(format_alert(rep), level="STOP")``;
+    исключение канала перехватывается в stderr и не ломает запуск. Всегда
+    возвращает 0, даже при сработавшем алерте.
+    """
     p = argparse.ArgumentParser(description="Сторож молчаливой блокировки входов bybit-ws")
     p.add_argument("--hours", type=int, default=6, help="окно проверки, часов")
     p.add_argument("--min-blocks", type=int, default=20, help="порог блокировок для алерта")

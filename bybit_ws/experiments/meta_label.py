@@ -184,6 +184,14 @@ class LogisticRegression:
         Xa = np.hstack([Xs, np.ones((n, 1))])  # (N, F+1)
 
         def loss_fn(w):
+            """Log-loss по стандартизованным признакам с L2-регуляризацией.
+
+            Принимает вектор весов `w` длины `F+1` (последний элемент — intercept),
+            возвращает скаляр `float`: средний negative log-likelihood по
+            выборке плюс `0.5 * l2 * w·w`. Вероятности обрезаются к
+            `[1e-15, 1 - 1e-15]` ради численной устойчивости; функция чистая,
+            состояние модели не меняет.
+            """
             z = Xa @ w
             # Numerically stable log-loss
             p = _sigmoid(z)
@@ -274,6 +282,16 @@ def _sanity_check():
 # ──────────────────────────────────────────────────────────────────────────────
 
 def main(argv: list[str] | None = None) -> int:
+    """Paper-прогон meta-labeling: LogisticRegression-фильтр поверх BB-grid сигналов.
+
+    Данные: свечи через `engine.fetch_klines` (дисковый кэш, при промахе —
+    REST-запрос Bybit), сделки — из `engine.simulate` в памяти. Метки TP/SL для
+    каждого входа строит `label_trade` (triple-barrier) по тем же свечам, затем
+    хронологический split по `--train-frac`, обучение и сравнение PF с фильтром
+    и без. Пишет только в stdout (таблица результатов + синтетический
+    sanity-check); state.db и live-ордера не трогает. Возвращает 0, в том числе
+    на ранних выходах «нет сделок» / «мало данных».
+    """
     p = argparse.ArgumentParser(
         description="Meta-Labeling (Layer 4) — LogReg filter for BB-grid signals")
     p.add_argument("--symbol", required=True, help="Тикер (SOLUSDT, BTCUSDT, …)")

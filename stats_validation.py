@@ -142,6 +142,13 @@ class Trade:
 
     @property
     def hold_hours(self) -> float:
+        """Вычисляемое свойство: время удержания сделки в часах, не хранимое поле.
+
+        Считается из ``closed_at - entry_at`` (unix seconds), результат зажат
+        снизу нулём через ``max(0.0, ...)``: если ``closed_at < entry_at``
+        (рассинхрон часов или битые данные), отрицательная длительность молча
+        превращается в 0.0, а не в исключение.
+        """
         return max(0.0, (self.closed_at - self.entry_at) / 3600.0)
 
 
@@ -157,6 +164,12 @@ class Setup:
 
     @property
     def size(self) -> int:
+        """Вычисляемое свойство: число сделок в сетапе (``len(self.trades)``).
+
+        Отдельным полем не хранится — пересчитывается при каждом обращении,
+        поэтому отражает любые изменения списка ``trades`` уже после создания
+        ``Setup``.
+        """
         return len(self.trades)
 
 
@@ -263,6 +276,13 @@ def decorrelate(trades: list[Trade], window_hours: float = DEFAULT_DECORR_WINDOW
         last_entry = 0.0
 
         def flush(group_trades: list[Trade], sym: str) -> None:
+            """Свернуть накопленные сделки символа в ``Setup`` и добавить его в ``setups``.
+
+            Побочный эффект: мутирует внешний список ``setups``, возвращает
+            ``None`` (ранний ``return`` — только для пустой группы). Границы
+            сетапа — min(``entry_at``) / max(``closed_at``), ``net_pnl`` —
+            сумма ``net_pnl(open_fee_share)`` по сделкам.
+            """
             if not group_trades:
                 return
             setups.append(Setup(
@@ -536,6 +556,14 @@ def advantage_bootstrap(
     rng = random.Random(seed)
 
     def detection_rate(pool: list[float]) -> float:
+        """Доля из ``n_sims`` симуляций, где t-статистика превысила ``z_crit``.
+
+        Тянет с замещением выборки размера ``n`` из ``pool`` общим
+        ``random.Random(seed)``, поэтому порядок вызовов влияет на результат —
+        ``ps`` и ``pf`` считаются подряд на одном генераторе. При ``sd == 0``
+        статистика вырождается (``inf`` при ``m > 0``, иначе ``0.0``), чтобы
+        деление на ноль не роняло прогон.
+        """
         hits = 0
         for _ in range(n_sims):
             sample = [pool[rng.randrange(len(pool))] for _ in range(n)]
@@ -602,6 +630,13 @@ def _fmt(value: float, digits: int = 2) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI-точка входа: читает БД, прогоняет валидацию и печатает отчёт.
+
+    Возвращает код выхода для shell: 1 — под фильтром нет закрытых сделок,
+    0 — edge подтверждён, 2 — не подтверждён (шум). Печатает читаемый отчёт
+    либо JSON при ``--json``; код выхода и печатный вердикт опираются на одно
+    и то же поле ``res['threshold']['validated']``.
+    """
     p = argparse.ArgumentParser(
         description='Статистическая валидация стратегий: edge против шума')
     p.add_argument('--db', default=DEFAULT_DB, help='Путь к state.db')

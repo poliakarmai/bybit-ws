@@ -215,6 +215,14 @@ def benchmark_switching(n_steps: int = 2000, switch_at: int = 1000,
 # ---------------------------------------------------------------------------
 
 def main() -> int:
+    """Демо/бенчмарк switching bandit: два прогона `benchmark_switching` + sanity.
+
+    Считает только синтетику в памяти: benchmark 1 `p=(0.7, 0.3)` и benchmark 2
+    `p=(0.6, 0.4)` (по 2000 шагов, переключение на 1000, seed 42), затем 200
+    обновлений `BetaThompsonSampling` и 50 вызовов `select()`. Свечей, БД и сети
+    не читает; пишет отчёт только в stdout и всегда возвращает 0 — сравнения
+    «✅» печатаются как булевы значения, но `assert`-ов в конце нет.
+    """
     print("=" * 70)
     print("Layer 3 — Regime-aware Thompson Sampling (switching bandit)")
     print("=" * 70)

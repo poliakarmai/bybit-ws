@@ -72,6 +72,22 @@ def _sum(db, sql: str, *params):
 
 
 def main():
+    """Бэкфиллит `funding_log` из transaction-log биржи и печатает сверку сумм.
+
+    Пишет в боевую `state.db` (`StateDB()`, строка 82): `upsert()` делает
+    `INSERT OR IGNORE` по `external_id`, поэтому повторный прогон за тот же
+    период не задваивает фандинг, но и не исправляет уже вставленные строки.
+    Сеть — только чтение: `reconcile.iter_log` дёргает
+    `GET /v5/account/transaction-log` через `bybit_ws.api.bybit` (reconcile.py:74);
+    ордера и деньги не трогаются.
+
+    Возвращает None — результат только в stdout. Контракт с причудами:
+    фандинг берётся из `change` (у SETTLEMENT `cashFlow` всегда '0', строка 41),
+    а `fees`/`external_id` в `trade_history` этот скрипт НЕ заполняет — при
+    `n_ext < n_pnl` он лишь печатает предупреждение (строка 108) и всё равно
+    выходит с кодом 0, так что «зелёный» прогон не значит «сошлось».
+    `cashflow_trade` дополнительно тянет весь период вторым проходом по сети.
+    """
     ap = argparse.ArgumentParser()
     ap.add_argument('--from', dest='start', required=True, help='YYYY-MM-DD')
     ap.add_argument('--to', dest='end', required=True, help='YYYY-MM-DD (не включая)')

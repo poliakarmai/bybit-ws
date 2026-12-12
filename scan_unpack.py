@@ -30,6 +30,17 @@ def get_func_returns(filepath, func_name):
 
 
 def main():
+    """Найти в ``main_async.py`` места, где результат ``run_in_thread`` распакован как два значения.
+
+    Обходит AST файла (ищет ``await run_in_thread(...)`` в присваивании
+    кортежу), затем по всем ``*.py`` в текущей директории угадывает тип
+    возврата вызываемой функции через ``get_func_returns``; кортеж → BUG,
+    иначе SAFE, плюс эвристика отсутствия ``isinstance``-guard у ``for``-цикла
+    после вызова. Только печатает отчёт в stdout и возвращает число
+    найденных проблем (``len(issues) + len(guard_issues)``) как exit-код.
+    Путь к цели захардкожен (``main_async.py`` либо ``bybit_ws/main_async.py``),
+    обход ``rglob`` пропускает ``__pycache__`` и ``.venv``.
+    """
     main_path = Path('main_async.py')
     if not main_path.exists():
         main_path = Path('bybit_ws/main_async.py')

@@ -320,6 +320,16 @@ def _equity_to_returns(equity_curve: list[float]) -> list[float]:
 # ── CLI ────────────────────────────────────────────────────────
 
 def main(argv: list[str] | None = None) -> int:
+    """Validation gate: DSR + PBO + permutation-тест по сетке вариантов параметров.
+
+    Данные: свечи через `engine.fetch_klines` (дисковый кэш, при промахе Bybit
+    REST), сделки и equity — `engine.simulate` в памяти для каждого варианта из
+    `DEFAULT_VARIANTS`. Печатает таблицу метрик, лучший вариант, deflated Sharpe
+    Ratio (`--n-trials`), sign-flip permutation test (`--n-perms`, seed 42) и PBO
+    по CSCV (`--n-blocks`), затем вердикт EDGE / NO EDGE по порогам DSR≥0.95,
+    p≤0.05, PBO≤0.5. Работает только в памяти и пишет в stdout: `--no-db`
+    объявлен, но записи в БД в функции нет; возвращает 0.
+    """
     p = argparse.ArgumentParser(
         description="Validation gate — DSR + PBO + Permutation для experiment tree")
     p.add_argument("--symbol", required=True, help="Тикер (SOLUSDT, BTCUSDT, …)")

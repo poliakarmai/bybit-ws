@@ -194,6 +194,15 @@ def fmt_report(res: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Паритет живой истории и сигналов движка: единственный вход, читающий state.db.
+
+    Читает `trade_history` через `analyze` -> `load_live_trades`, где SQLite
+    открывается read-only (`mode=ro`, путь по умолчанию `engine.STATE_DB_PATH`
+    или `--db`); свечи для пересчёта сигнала берутся из `engine.fetch_klines`
+    (кэш/Bybit REST). Печатает отчёт (`fmt_report`) или JSON при `--json` и
+    возвращает 0; 2 — при `--params-json` не с JSON-объектом, 1 — если `analyze`
+    упал. Записей в БД, файлов и ордеров не делает — только чтение и stdout.
+    """
     p = argparse.ArgumentParser(description="Паритет live-сделок и сигналов движка")
     p.add_argument("--days", type=int, default=30)
     p.add_argument("--limit", type=int, default=40)

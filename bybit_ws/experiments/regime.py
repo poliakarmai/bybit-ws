@@ -386,6 +386,23 @@ def _fmt_ms_date(ms: int) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Детектирует режимы рынка по свечам: HMM-состояния плюс точки разладки BOCPD.
+
+    Загружает свечи через `engine.fetch_klines` (дисковый кэш, иначе REST биржи)
+    — только чтение, `state.db` не затрагивается, ордера не ставятся. Считает
+    фичи `log_return` и `realized_vol` (14-барное скользящее std), подгоняет
+    `GaussianHMM`, помечает состояния по возрастанию риска и печатает матрицу
+    переходов, топ-5 разладок по predictive surprise и статистику run-length.
+    На диск ничего не пишет — единственный побочный эффект это stdout и
+    кэш свечей, которым управляет `engine`.
+
+    Возвращает `int`: `0` при успехе (эта функция всегда доходит до `return 0`
+    в конце). Исключением считается `_run_sanity_checks()` в конце: она гоняет
+    синтетический ряд через HMM и BOCPD и бросает `AssertionError`, если
+    восстановленные средние или позиция разладки уехали за допуск — то есть
+    ненулевого кода тут не бывает, «успех» подтверждается только отсутствием
+    падения.
+    """
     p = argparse.ArgumentParser(
         description="Regime detection — Gaussian HMM + BOCPD for experiment tree")
     p.add_argument("--symbol", required=True, help="Тикер (SOLUSDT, BTCUSDT, …)")

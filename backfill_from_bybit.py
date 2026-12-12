@@ -49,6 +49,27 @@ def fetch_closed(start: int, end: int) -> dict[tuple[int, str], dict]:
 
 
 def main():
+    """Дозаполняет `fees`, `leverage` и `external_id` в `trade_history` по бирже.
+
+    Сеть только на чтение: `fetch_closed()` тянет закрытые позиции из
+    `/v5/position/closed-pnl` (пагинация курсором). Запись — в боевую
+    `state.db` (`StateDB()`, строка 59): `UPDATE trade_history SET fees=?,
+    leverage=?, external_id=?` по `id` (строки 80–82) и один общий `commit()`
+    в конце (строка 84). Ордера не ставятся, деньги не двигаются.
+
+    Возвращает None, результат — в stdout. Причуда: `UPDATE` ограничен
+    условием `AND (fees IS NULL OR fees=0)`, поэтому уже заполненные строки
+    не перезаписываются, и `updated` меньше `matched` — это норма, а не сбой.
+    Совпадение ищется по паре `(closed_at, sym)` (строка 69), без уникального
+    id: две сделки одного символа с одинаковым `closed_at` в секундах
+    сматчатся на одну запись, и вторая получит чужие `fees`/`leverage`.
+    Строки, которых нет на бирже, попадают в `missing` и печатаются, но
+    не исправляются.
+
+    `assert pnl_before == pnl_after` (строка 96) — сознательный сторож: если
+    Σ pnl изменилась, скрипт падает с AssertionError уже ПОСЛЕ `commit()`,
+    то есть изменения к этому моменту зафиксированы в БД.
+    """
     ap = argparse.ArgumentParser()
     ap.add_argument('--from', dest='start', required=True, help='YYYY-MM-DD')
     ap.add_argument('--to', dest='end', required=True, help='YYYY-MM-DD (не включая)')

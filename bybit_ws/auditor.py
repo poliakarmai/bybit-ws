@@ -390,12 +390,24 @@ def call_model(snapshot, http_post=None, *, base_url=None, model=None,
 # ── состояние, журнал, лок ───────────────────────────────────────────────────
 
 def auditor_dir(base: str | None = None) -> Path:
+    """Каталог журнала аудитора: `base` или `DATA_DIR/auditor`, всегда создан.
+
+    Возвращает `Path` и делает `mkdir(parents=True, exist_ok=True)`, то есть
+    создаёт каталог, если его ещё нет. `OSError` (read-only ФС, права) здесь не
+    перехватывается: вызывающий сам решает, что это «снимок не собран».
+    """
     path = Path(base) if base else Path(constants.DATA_DIR) / AUDITOR_DIRNAME
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
 def load_state(path: Path) -> dict:
+    """Прочитать JSON-состояние прошлого прогона (`last.json`).
+
+    Возвращает `dict`; при `OSError` (файла нет) или `ValueError` (битый JSON),
+    а также если в файле лежит не объект, возвращает пустой `dict` — то есть
+    «прогонов ещё не было». Ничего не пишет и файл не создаёт.
+    """
     try:
         with open(path) as f:
             data = json.load(f)
@@ -415,12 +427,23 @@ def save_state(path: Path, state: dict) -> None:
 
 
 def append_jsonl(path: Path, record: dict) -> None:
+    """Дописать одну запись в дневной JSONL-журнал (append-режим, UTF-8).
+
+    Сериализует `record` через `json.dumps(..., ensure_ascii=False)` и пишет
+    одной строкой с завершающим переводом строки; возвращает `None`. Файл не
+    блокируется и не перечитывается, ошибки ввода-вывода не перехватываются.
+    """
     line = json.dumps(record, ensure_ascii=False) + "\n"
     with open(path, "a") as f:
         f.write(line)
 
 
 def jsonl_path(directory: Path, now: datetime) -> Path:
+    """Путь дневного журнала вида `<directory>/<YYYY-MM-DD>.jsonl`.
+
+    Чистая функция без побочных эффектов: путь не создаётся и не проверяется,
+    дата берётся из переданного `now`, а не из системных часов.
+    """
     return directory / f"{now.strftime('%Y-%m-%d')}.jsonl"
 
 
@@ -444,6 +467,15 @@ def _in_cooldown(state: dict, key: str, now_ts: float) -> bool:
 
 
 def format_alert(result: dict) -> str:
+    """Собрать текст алерта для stdout из разобранного ответа модели.
+
+    Возвращает `str` из строк, склеенных переводом строки: заголовок
+    `🧭 аудитор bybit-ws: <ВЕРДИКТ ЗАГЛАВНЫМИ>`, затем `summary` (или
+    `(без сводки)`), затем необязательный блок `evidence:` со строками
+    `  - <пункт>` и необязательную строку `suspected: a; b`. Ключи `verdict`
+    и `summary` обязательны (`KeyError` при отсутствии), сама функция ничего
+    не печатает и не пишет.
+    """
     lines = [f"🧭 аудитор bybit-ws: {result['verdict'].upper()}", result["summary"] or "(без сводки)"]
     if result.get("evidence"):
         lines.append("evidence:")
@@ -506,6 +538,14 @@ class _Args(argparse.Namespace):
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Собрать CLI-парсер аудитора, ничего при этом не разбирая.
+
+    Регистрирует флаг `--dry-run` (печатать снимок, модель не звать, состояние
+    не писать), `--json`, `--force` (звать модель даже при совпадении хеша),
+    `--since-hours`, `--check-heartbeat` и `--max-age-min`. Возвращает готовый
+    `argparse.ArgumentParser` с `prog="python3 -m bybit_ws.auditor"` и заданными
+    значениями по умолчанию из констант модуля.
+    """
     p = argparse.ArgumentParser(
         prog="python3 -m bybit_ws.auditor",
         description="LLM-аудитор bybit-ws: «туда ли идём» (только чтение и JSONL-журнал)",
@@ -640,6 +680,13 @@ def run_audit(argv=None, *, rpc_get=None, http_post=None, audit_base=None,
 
 
 def main(argv=None) -> int:
+    """Точка входа cron-прогона: `run_audit` с живыми RPC-GET и HTTP-вызовом модели.
+
+    Возвращает exit-код `run_audit` (0 ok/пропуск/алерт, 2 аргументы, 3 RPC/БД/
+    модель недоступны, 4 невалидный ответ модели, 5 протухший хартбит). Печатает
+    алерт или JSON в stdout и дописывает запись в дневной JSONL. Торговых действий
+    нет: RPC вызывается только GET-роутами, SQLite открывается `mode=ro`.
+    """
     return run_audit(argv, rpc_get=real_rpc_get, http_post=_http_post)
 
 

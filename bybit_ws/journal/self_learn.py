@@ -379,6 +379,15 @@ def _entry_age(line: str) -> float:
         return -1
 
 def is_canary_active() -> bool:
+    """Проверяет, жив ли текущий canary-эксперимент (`canary_state.json`).
+    Состояние читается через `_load_canary_state()`: при отсутствующем файле или битом JSON
+    возвращается дефолтный dict с `active=False`, поэтому функция просто вернёт False —
+    исключение наружу не выходит. Если `active=True`, считаются часы от `started_at`:
+    при 0 сделок и превышении `CANARY_IDLE_TIMEOUT_HOURS` (24ч) вызывается
+    `_auto_rollback_idle_canary()` (перезапись state + строка в `self_learn.jsonl`),
+    а при превышении `CANARY_WINDOW_HOURS` (6ч) — `_finalize_canary()`; оба пути дают False.
+    Ошибки разбора `started_at` глушатся `except Exception: pass`, и тогда возвращается True.
+    """
     state = _load_canary_state()
     if not state.get("active"):
         return False
@@ -417,6 +426,12 @@ def _auto_rollback_idle_canary(state: dict, hours_elapsed: float):
     logger.warning(f"🧪 Canary idle rollback: 0 trades in {hours_elapsed:.1f}h — reset")
 
 def should_use_canary() -> bool:
+    """Решает, попадёт ли текущий вход в canary-группу A/B.
+    Возвращает False без побочных эффектов, если `CANARY_ENABLED` выключен (в коде это `False`)
+    или `is_canary_active()` дал False. Иначе берётся `random.random()` и сравнивается с
+    `CANARY_ENTRY_PCT` (сейчас 0.0) — то есть рулетка, а не детерминированный отбор.
+    Неявно вызывает `is_canary_active()`, который может выполнить авто-откат и записать state-файл.
+    """
     if not CANARY_ENABLED:
         return False
     if not is_canary_active():
@@ -451,6 +466,12 @@ def get_canary_param(param_name: str, baseline_value: Any,
     return baseline_value
 
 def mark_canary_entry(symbol: str, side: str, entry_ts: float):
+    """Дописывает метку о canary-входе в `canary_entries.jsonl` (одна JSON-строка, append).
+    Запись идёт под `_entries_lock` (threading.Lock), каталог создаётся при отсутствии;
+    поля: `symbol`, `side`, `entry_ts`, `marked_at` (ISO UTC). Ничего не возвращает:
+    любая ошибка записи только логируется через `logger.warning` и не пробрасывается.
+    Читает эти метки `match_canary_entry()` при закрытии сделки.
+    """
     entry = {"symbol": symbol, "side": side, "entry_ts": entry_ts,
              "marked_at": datetime.now(UTC).isoformat()}
     with _entries_lock:
@@ -463,6 +484,15 @@ def mark_canary_entry(symbol: str, side: str, entry_ts: float):
 
 def match_canary_entry(symbol: str, side: str, close_ts: float,
                        window: int | None = None) -> bool:
+    """Ищет и «съедает» метку canary-входа, соответствующую закрываемой сделке.
+    `window` по умолчанию — `CANARY_MATCH_WINDOW` (3600 сек). Отсутствие файла
+    `canary_entries.jsonl` или ошибка чтения → False без записи. Совпадением считается
+    запись с тем же symbol и side, где `entry_ts <= close_ts` и `close_ts - entry_ts <= window`:
+    такая строка выбрасывается, остальные сохраняются обратно. Дополнительно отбрасываются
+    записи старше `CANARY_WINDOW_HOURS * 3600` по `_entry_age()` (нечитаемый JSON даёт возраст
+    -1 и потому остаётся). Возвращает True при найденном совпадении; перезапись файла идёт
+    под `_entries_lock`, ошибки записи глушатся.
+    """
     if window is None:
         window = CANARY_MATCH_WINDOW
     with _entries_lock:
@@ -496,6 +526,14 @@ def match_canary_entry(symbol: str, side: str, close_ts: float,
     return matched
 
 def record_canary_result(win: bool):
+    """Учитывает исход canary-сделки и при достаточной выборке финализирует canary.
+    Работает под `_canary_lock`: перечитывает `canary_state.json` и, если `active` выключен,
+    молча выходит. Иначе инкрементит `canary_trades` (и `canary_wins` при win=True) и добавляет
+    в `state["history"]` запись `{"action": "trade", ...}`. Если сделок уже >= 10 и прошло
+    `CANARY_WINDOW_HOURS`, вызывается `_finalize_canary(state)` и функция выходит ДО сохранения —
+    сохранение в этом случае делает финализатор. В остальных случаях состояние пишется
+    `_save_canary_state()` (обычный `write_text`, без tempfile/fsync). Ничего не возвращает.
+    """
     with _canary_lock:
         state = _load_canary_state()
         if not state.get("active"): return
@@ -2056,6 +2094,12 @@ _drift_detector: ConceptDriftDetector = None
 
 
 def get_drift_detector() -> ConceptDriftDetector:
+    """Возвращает процесс-глобальный `ConceptDriftDetector` (ленивый singleton).
+    Экземпляр лежит в модульной переменной `_drift_detector` и создаётся при первом обращении,
+    поэтому накопленное окно исходов живёт между вызовами. Лока здесь нет: при одновременном
+    первом вызове из двух потоков могут создаться два объекта и один потеряться.
+    Файл `DRIFT_STATE_PATH` (`drift_detector.json`) этот геттер не читает и не пишет.
+    """
     global _drift_detector
     if _drift_detector is None:
         _drift_detector = ConceptDriftDetector()
@@ -2305,6 +2349,11 @@ class DynamicParameterBandit:
 
         # Сортируем по mean reward
         def mean_reward(arm):
+            """Считает mean posterior Beta-руки как `alpha / (alpha + beta)`.
+            Используется только как ключ сортировки внутри `prune_and_regenerate()`. Ожидает dict руки
+            с ключами `alpha` и `beta` (float, стартуют с 1.0) и возвращает float в диапазоне 0..1
+            без округления. Побочных эффектов нет.
+            """
             return arm["alpha"] / (arm["alpha"] + arm["beta"])
 
         sorted_arms = sorted(self.arms, key=mean_reward, reverse=True)
@@ -2317,6 +2366,12 @@ class DynamicParameterBandit:
         self.last_pruning = time.time()
 
     def get_best_arm(self) -> dict:
+        """Отдаёт руку с максимальным mean posterior, без сэмплинга.
+        Возвращает dict с ключами `params` (ссылка на dict параметров руки), `wr` (mean posterior,
+        3 знака), `trades` (число обновлений руки) и `n_arms` (текущее число рук).
+        Руки не изменяются и на диск ничего не пишется; на пустом списке `arms` вызов упадёт
+        в `max()` на пустой последовательности — защиты в коде нет.
+        """
         means = [(a["alpha"] / (a["alpha"] + a["beta"]), i) for i, a in enumerate(self.arms)]
         best_idx = max(means, key=lambda x: x[0])[1]
         arm = self.arms[best_idx]
@@ -2328,11 +2383,23 @@ class DynamicParameterBandit:
         }
 
     def to_dict(self) -> dict:
+        """Сериализует bandit в JSON-совместимый dict из трёх ключей.
+        Возвращает `{"arms": [...], "base_params": {...}, "last_pruning": float}`, где `arms` —
+        список dict'ов рук как есть (по ссылке, без глубокой копии), `last_pruning` — unix-время
+        последнего прунинга (не ISO). Диск не трогает.
+        """
         return {"arms": self.arms, "base_params": self.base_params,
                 "last_pruning": self.last_pruning}
 
     @classmethod
     def from_dict(cls, data: dict) -> "DynamicParameterBandit":
+        """Собирает bandit из dict, полученного `to_dict()`.
+        Создаёт новый экземпляр через `cls(base_params=data.get("base_params"), n_arms=0)`
+        (при отсутствии ключа берутся дефолтные параметры, рук — ноль), затем подменяет
+        `arms` на `data.get("arms", [])` и `last_pruning` на `data.get("last_pruning", 0)`.
+        Недостающие ключи не считаются ошибкой — подставляются значения по умолчанию;
+        исключений сам метод не бросает.
+        """
         bandit = cls(base_params=data.get("base_params"), n_arms=0)
         bandit.arms = data.get("arms", [])
         bandit.last_pruning = data.get("last_pruning", 0)
@@ -2343,11 +2410,23 @@ DYNAMIC_BANDIT_PATH = DATA_DIR / "dynamic_bandit.json"
 
 
 def save_dynamic_bandit(bandit: DynamicParameterBandit):
+    """Сохраняет bandit в `dynamic_bandit.json` под `~/.local/share/bybit-ws/`.
+    Создаёт родительский каталог и пишет `json.dumps(bandit.to_dict(), indent=2)` обычным
+    `Path.write_text` — без tempfile, `os.replace` и `fsync`, то есть замена не атомарна
+    и при обрыве возможен частично записанный файл. Ничего не возвращает, ошибки ввода-вывода
+    не перехватываются.
+    """
     DYNAMIC_BANDIT_PATH.parent.mkdir(parents=True, exist_ok=True)
     DYNAMIC_BANDIT_PATH.write_text(json.dumps(bandit.to_dict(), indent=2))
 
 
 def load_dynamic_bandit() -> DynamicParameterBandit:
+    """Читает bandit из `dynamic_bandit.json`, иначе отдаёт новый экземпляр.
+    Если файла нет либо JSON битый или не разбирается в `from_dict`, возвращается
+    `DynamicParameterBandit()` с дефолтными параметрами: исключение глушится
+    `except Exception: pass` и не логируется. На диск ничего не пишется, кеша нет —
+    файл перечитывается при каждом вызове.
+    """
     if DYNAMIC_BANDIT_PATH.exists():
         try:
             return DynamicParameterBandit.from_dict(json.loads(DYNAMIC_BANDIT_PATH.read_text()))
@@ -2505,6 +2584,12 @@ class RegimeAwareDriftDetector:
         return False
 
     def get_status(self) -> dict:
+        """Снимок дрейфа: общий флаг плюс статистика по каждому режиму.
+        Возвращает dict с ключами `drift_detected`, `drift_regime`, `drift_since`
+        (ISO-строка или None) и `per_regime`. В `per_regime` попадают только режимы, где
+        в окне набралось >= 5 исходов; для каждого — `trades`, `wr`, `baseline` и `delta`
+        (baseline минус текущий WR), округлённые до 3 знаков. Внутренние окна не меняются.
+        """
         result = {
             "drift_detected": self.drift_detected,
             "drift_regime": self.drift_regime,
@@ -2525,6 +2610,12 @@ class RegimeAwareDriftDetector:
         return result
 
     def on_drift_detected(self) -> dict:
+        """Возвращает рекомендации консервативного режима при дрейфе.
+        Это чистый конструктор ответа: dict с `action="conservative"`, `drift_regime`,
+        `min_score_mult=1.5`, `position_size_mult=0.5`, `canary_pct=0.0` и текстом `alert`
+        с именем режима. Флаг `drift_detected` не проверяется и состояние не меняется —
+        метод можно звать и без активного дрейфа.
+        """
         return {
             "action": "conservative",
             "drift_regime": self.drift_regime,
@@ -2540,6 +2631,11 @@ _regime_drift_detector: RegimeAwareDriftDetector = None
 
 
 def get_regime_drift_detector() -> RegimeAwareDriftDetector:
+    """Ленивый singleton для `RegimeAwareDriftDetector` в модульной переменной.
+    Первый вызов создаёт объект и кладёт его в `_regime_drift_detector`, последующие отдают
+    тот же экземпляр, поэтому накопленные per-regime окна общие для процесса. Лок не
+    используется, файлов геттер не читает и не пишет.
+    """
     global _regime_drift_detector
     if _regime_drift_detector is None:
         _regime_drift_detector = RegimeAwareDriftDetector()
@@ -2582,18 +2678,40 @@ class ParameterEnsemble:
             self.bandits[regime].prune_and_regenerate()
 
     def get_best_for_regime(self, regime: str) -> dict:
+        """Лучшая рука bandit'а конкретного режима — или пустой dict.
+        Делегирует в `self.bandits[regime].get_best_arm()` и возвращает его dict
+        (`params`, `wr`, `trades`, `n_arms`). Если имя режима отсутствует в `self.bandits`
+        (не из `REGIMES`), возвращается `{}` без исключения. Состояние не меняется.
+        """
         if regime in self.bandits:
             return self.bandits[regime].get_best_arm()
         return {}
 
     def get_all_best(self) -> dict:
+        """Собирает лучшие руки по всем шести режимам из `REGIMES`.
+        Возвращает dict `{regime: get_best_arm()}` для TRENDING_UP, TRENDING_DOWN, RANGING,
+        HIGH_VOL, LOW_VOL и CHOPPY; вложенные dict'ы имеют ключи `params`, `wr`, `trades`,
+        `n_arms`. Побочных эффектов нет, но если у любого bandit'а пуст `arms`, вызов упадёт
+        внутри `get_best_arm()` на `max()` по пустой последовательности.
+        """
         return {r: self.bandits[r].get_best_arm() for r in self.REGIMES}
 
     def to_dict(self) -> dict:
+        """Сериализует ансамбль в `{regime: bandit.to_dict()}`.
+        Ключи — имена режимов, значения — результат `DynamicParameterBandit.to_dict()`
+        (`arms`, `base_params`, `last_pruning`). Dict'ы верхнего уровня новые, но списки `arms`
+        внутри — те же объекты, что лежат в памяти. На диск ничего не пишет.
+        """
         return {r: b.to_dict() for r, b in self.bandits.items()}
 
     @classmethod
     def from_dict(cls, data: dict) -> "ParameterEnsemble":
+        """Восстанавливает ансамбль, молча пропуская неизвестные режимы.
+        Сначала создаётся `cls()` с дефолтными per-regime bandit'ами, затем для каждой пары
+        `regime -> bandit_data` из `data` bandit подменяется, если имя режима есть в
+        `ensemble.bandits`; прочие ключи игнорируются. Отсутствующие в `data` режимы остаются
+        дефолтными, поэтому пустой или неполный dict — не ошибка: вернётся рабочий ансамбль.
+        """
         ensemble = cls()
         for regime, bandit_data in data.items():
             if regime in ensemble.bandits:
@@ -2605,6 +2723,12 @@ ENSEMBLE_PATH = DATA_DIR / "parameter_ensemble.json"
 
 
 def save_ensemble(ensemble: ParameterEnsemble):
+    """Пишет ансамбль в `parameter_ensemble.json` под `~/.local/share/bybit-ws/`.
+    Создаёт каталог и сохраняет `json.dumps(ensemble.to_dict(), indent=2)` обычным
+    `Path.write_text` — без tempfile, `os.replace` и `fsync`, поэтому замена не атомарна
+    и старая версия файла при обрыве не гарантируется. Возвращает None, ошибки записи
+    не перехватываются.
+    """
     ENSEMBLE_PATH.parent.mkdir(parents=True, exist_ok=True)
     ENSEMBLE_PATH.write_text(json.dumps(ensemble.to_dict(), indent=2))
 
@@ -2672,6 +2796,11 @@ def pop_arm_assignment(symbol: str, side: str, close_ts: float,
 
 
 def load_ensemble() -> ParameterEnsemble:
+    """Загружает ансамбль из `parameter_ensemble.json` с fallback на дефолт.
+    При отсутствии файла или любой ошибке чтения/разбора внутри `from_dict` возвращает
+    `ParameterEnsemble()` с дефолтными параметрами по режимам; исключение глушится
+    без записи в лог. Кеша нет — файл читается на каждый вызов, на диск ничего не пишется.
+    """
     if ENSEMBLE_PATH.exists():
         try:
             return ParameterEnsemble.from_dict(json.loads(ENSEMBLE_PATH.read_text()))
@@ -2880,6 +3009,13 @@ def weighted_composite_score(trades: list, regime: str | None = None, decay_rate
 # ══════════════════════════════════════════════════════
 
 def select_arm_with_uncertainty(bandit, threshold: float = 0.10) -> tuple:
+    """Thompson-выбор руки с явной фазой exploration/exploitation.
+    Считает mean posterior каждой руки `alpha/(alpha+beta)` и стандартное отклонение этих
+    средних. Если отклонение больше `threshold` (по умолчанию 0.10), возвращает
+    `(params, idx, "EXPLORE")` со случайной рукой; иначе сэмплирует Beta по каждой руке и
+    берёт максимум — `(params, idx, "EXPLOIT")`. Состояние bandit'а не меняется,
+    `params` — ссылка на dict руки. На пустом `bandit.arms` будет ZeroDivisionError.
+    """
     import math
     import random as _random
     means = [a["alpha"] / (a["alpha"] + a["beta"]) for a in bandit.arms]
@@ -2907,10 +3043,25 @@ class CoordinatedEnsemble:
         self.transition_limit = 10
 
     def on_regime_change(self, old_regime: str, new_regime: str):
+        """Фиксирует смену режима и открывает переходное окно.
+        Сохраняет `old_regime` в `self.last_regime` и сбрасывает `self.transition_trades` в 0,
+        после чего `select_params()` на протяжении `transition_limit` (10) обновлений смешивает
+        параметры старого и нового режима. Аргумент `new_regime` не используется и нигде
+        не запоминается.
+        """
         self.last_regime = old_regime
         self.transition_trades = 0
 
     def select_params(self, current_regime: str) -> tuple:
+        """Выбирает параметры, смешивая старый и новый режим во время перехода.
+        Неизвестный режим приводится к "RANGING". Если `last_regime` задан и
+        `transition_trades < transition_limit`, берутся best-руки старого и нового режима и
+        линейно смешиваются с весом `w = 0.3 * (1 - transition_trades/limit)` для старой:
+        ключи смеси берутся из params старого режима, значения округляются до 1 знака, а
+        возвращается `(blended, -1)` — то есть без индекса руки, и такой выбор нельзя зачесть
+        через `update()`. Во всех прочих случаях делегирует `self.ensemble.select_params()` и
+        возвращает `(params, arm_idx)`. Счётчик переходных сделок здесь не растёт.
+        """
         if current_regime not in self.ensemble.bandits:
             current_regime = "RANGING"
         if self.transition_trades < self.transition_limit and self.last_regime:
@@ -2926,6 +3077,13 @@ class CoordinatedEnsemble:
         return params, idx
 
     def update(self, regime: str, arm_idx: int, win: bool):
+        """Засчитывает исход сделки в per-regime bandit и двигает переходное окно.
+        Bandit режима обновляется только если `regime` известен и `arm_idx >= 0` (выборка из
+        переходного смешивания с idx = -1 игнорируется), после чего вызывается
+        `prune_and_regenerate()`. Независимо от этого инкрементится `transition_trades`, и по
+        достижении `transition_limit` `last_regime` обнуляется — смешивание прекращается.
+        Ничего не возвращает.
+        """
         if regime in self.ensemble.bandits and arm_idx >= 0:
             self.ensemble.bandits[regime].update(arm_idx, win)
             self.ensemble.bandits[regime].prune_and_regenerate()

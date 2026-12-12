@@ -236,6 +236,16 @@ def label_trades(
 # ---------------------------------------------------------------------------
 
 def main(argv: list[str] | None = None) -> int:
+    """Paper-прогон triple-barrier разметки сделок на двух наборах параметров.
+
+    Данные: свечи из `engine.fetch_klines` (кэш на диске, иначе REST Bybit),
+    сделки — `engine.simulate` в памяти для вариантов `default` и
+    `variant_rr2_sl5`. Каждую сделку размечает `label_trades` (TP/SL/вертикальный
+    барьер), затем печатает распределение меток, средний `tb_pnl_pct`, согласие
+    с фактической причиной выхода движка и первые 5 размеченных сделок, а в
+    конце гоняет синтетические sanity-checks с `assert`. Записи в state.db,
+    файлов и ордеров нет — только stdout; возвращает 0.
+    """
     p = argparse.ArgumentParser(
         description="Triple-Barrier Labelling — López de Prado labels for experiment tree")
     p.add_argument("--symbol", required=True, help="Тикер (SOLUSDT, BTCUSDT, …)")
