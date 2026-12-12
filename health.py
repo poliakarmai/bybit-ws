@@ -15,6 +15,11 @@ BB_SQUEEZE_WATCH = [
 ]
 
 def check_liquidation(positions):
+    """Проверка близости позиций к ликвидации: дистанция до liqPrice <= 20% — алерт.
+
+    Дедупликация через LAST_LIQ_ALERT: срабатывает только при уменьшении дистанции на 2%+
+    или сближении к 10%. Возвращает список строк-алертов.
+    """
     alerts = []
     for sym, p in positions.items():
         liq = p.get('liqPrice')
@@ -31,6 +36,11 @@ def check_liquidation(positions):
     return alerts
 
 def check_bb_squeeze():
+    """Скан BB_SQUEEZE_WATCH на дневной squeeze полос Боллинджера: ширина < 2% цены — алерт
+    «жди сильного движения».
+
+    Возвращает список алертов.
+    """
     alerts = []
     for sym in BB_SQUEEZE_WATCH:
         bb = get_bb_data(sym, 'D')
@@ -48,6 +58,11 @@ FUNDING_SNAPSHOT = os.path.join(DATA_DIR, 'funding.json')
 FUNDING_FLIP_THRESHOLD = 0.02
 
 def check_funding_flip():
+    """Сравнивает текущий funding с снапшотом funding.json и ловит смену знака свeyond ±FUNDING_FLIP_THRESHOLD
+    (0.02%) — разворот давления long→short или short→long.
+
+    Обновляет снапшот, возвращает список алертов.
+    """
     alerts = []
     old_funding = load_json(FUNDING_SNAPSHOT)
     new_funding = {}
@@ -81,6 +96,11 @@ def check_funding_flip():
     return alerts
 
 def check_daily_drawdown(new_positions):
+    """Проверка дневной просадки: текущая equity (баланс Bybit) против DAILY_START_EQUITY.
+
+    При просадке выше DAILY_DRAWDOWN_LIMIT — алерт с кулдауном 24ч (drawdown_alert.json).
+    Возвращает строку-алерт или None.
+    """
     global DAILY_START_EQUITY
     if not new_positions:
         return None
@@ -180,6 +200,10 @@ def check_funding_pump():
 
 
 def check_correlation_risk(positions):
+    """Корреляционный риск: если позиций >= 5 и >= 80% из них в LONG — алерт о связанном убытке при падении.
+
+    Возвращает строку-алерт или None.
+    """
     if not positions:
         return None
     total = len(positions)

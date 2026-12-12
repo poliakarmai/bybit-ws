@@ -73,3 +73,7 @@ ignore_missing_imports = true
 markers = [
     "integration: live external API tests (deselect with '-m \"not integration\"')",
 ]
+
+[tool.docstr-health]
+# build/lib — артефакты старых сборок (копии исходников), не сканируем.
+excluded = [".venv", "__init__", "__pycache__", "build"]

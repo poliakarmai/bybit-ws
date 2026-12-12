@@ -12,11 +12,13 @@ from .alerts import log_event
 
 
 class RpcAuthMixin:
+    """Аутентификация HTTP-API: Bearer/JWT-токены, rate-limit по IP, маршрутизация OPTIONS/GET/POST."""
     _OLD_TOKENS = {}  # noqa: RUF012 — класс-кэш токенов
     _JWT_SECRET = None  # cached JWT secret
     _JWT_ALGORITHM = 'HS256'
 
     def log_message(self, format, *args):
+        """Заглушает журнал каждого запроса (переопределение BaseHTTPRequestHandler.log_message)."""
         pass  # тихий режим
 
 
@@ -102,6 +104,7 @@ class RpcAuthMixin:
 
 
     def do_OPTIONS(self):
+        """CORS-preflight: разрешает GET/POST/OPTIONS с localhost с заголовками Content-Type и Authorization."""
         self.send_response(200)
         self.send_header("Access-Control-Allow-Origin", "http://localhost, http://127.0.0.1")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -110,6 +113,10 @@ class RpcAuthMixin:
 
 
     def do_GET(self):
+        """Маршрутизация GET: rate-limit, затем /health публичный, остальное требует Bearer.
+
+        Короткие алиасы (/positions, /metrics — формат Prometheus) и эндпоинты /rpc/*.
+        """
         if not self._check_ip_rate():
             return _rt._error(self, 'Rate limit exceeded', 'Too many requests', 429)
 
@@ -193,6 +200,11 @@ class RpcAuthMixin:
 
 
     def do_POST(self):
+        """Маршрутизация POST: rate-limit + Bearer--auth; читает JSON-тело и диспатчит обработчикам
+        (/scan, /enter, /close, /move_sl, /pause, /resume и др.).
+
+        /emergency_close и /kill_switch дополнительно требуют X-Emergency-Auth.
+        """
         if not self._check_ip_rate():
             return _rt._error(self, 'Rate limit exceeded', 'Too many requests', 429)
         if not self._check_auth():

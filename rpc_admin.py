@@ -10,6 +10,9 @@ from .rpc_state import rpc_state
 
 
 class RpcAdminMixin:
+    """Административные эндпоинты HTTP-API (POST): перезагрузка конфига, пауза/возобновление торговли,
+    аварийное закрытие, kill-switch, сброс токена.
+    """
     def _handle_reload_config(self):
         """POST /reload-config — перечитать config.yaml без рестарта."""
         try:

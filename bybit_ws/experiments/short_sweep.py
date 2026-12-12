@@ -23,6 +23,10 @@ VARIANTS = [
 
 
 def short_stats(trades):
+    """Статистика только по SHORT-сделкам (side=='Sell').
+
+    Возвращает dict с n, wr%, pf, pnl, avg_win, avg_loss; если шортов нет — None.
+    """
     s = [t for t in trades if t.get("side") == "Sell"]
     if not s:
         return None
@@ -40,6 +44,10 @@ def short_stats(trades):
 
 
 def main():
+    """Своп параметров по SYMBOLS на 240-минутках за 180 дней.
+
+    Агрегирует SHORT-статистику по вариантам и печатает таблицу, отсортированную по PF.
+    """
     end_ms = engine.resolve_end_ms(None)
     from datetime import timedelta
     start_ms = end_ms - int(timedelta(days=DAYS).total_seconds() * 1000)

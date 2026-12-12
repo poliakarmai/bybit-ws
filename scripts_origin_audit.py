@@ -51,6 +51,12 @@ def _match(orders, qty, entry_price, since_ms):
 
 
 def main(apply=False):
+    """Атрибуция сделок за последние 7 дней: ручная или автоматическая.
+
+    Матчит ордер входа по истории Bybit (orderLinkId с префиксом → авто), при отсутствии истории
+    откатывается на decide_manual(). apply=False — dry-run (показывает расхождения),
+    apply=True — пишет manual=1/0 в trade_history.
+    """
     db = sqlite3.connect(DB)
     db.row_factory = sqlite3.Row
     rows = [dict(r) for r in db.execute(

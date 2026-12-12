@@ -10,6 +10,7 @@ from .rpc_state import _guard_paused, rpc_state
 
 
 class RpcTradeMixin:
+    """Торговые эндпоинты HTTP-API (POST): скан, вход/закрытие позиции, расчётqty, перевод SL."""
     def _handle_scan(self, body: dict):
         """POST /scan — Bollinger Grid скан (WS-кеш + параллельный REST).
 

@@ -51,6 +51,11 @@ RANK_KEYS = {
 
 
 def load_variants(path: str | None) -> list[dict]:
+    """Загружает варианты экспериментов из JSON-файла.
+
+    Принимает список {name, params, hypothesis} или компактный {name: params}.
+    При пустом path возвращает DEFAULT_VARIANTS.
+    """
     if not path:
         return list(DEFAULT_VARIANTS)
     raw = json.loads(Path(path).read_text())
@@ -85,6 +90,11 @@ def _rank_value(metrics: dict, rank_by: str) -> float:
 
 
 def main(argv=None) -> int:
+    """CLI-точка входа: прогоняет все варианты на одном историческом окне.
+
+    Ранжирует по выбранной метрике (PF/Sharpe/WR/PnL/MaxDD), печатает таблицу или JSON,
+    опционально пишет runs в sandbox-БД (--no-db отключает).
+    """
     p = argparse.ArgumentParser(
         description="Parallel sandbox — N вариантов на одном диапазоне истории")
     p.add_argument("--symbol", required=True, help="Тикер (SOLUSDT, BTCUSDT, ...)")
@@ -152,6 +162,7 @@ def main(argv=None) -> int:
               reverse=higher_better)
 
     def pf_s(m):
+        """Форматирует profit factor для таблицы: при победах без убытков (PF=∞) — «∞», иначе два знака."""
         v = m["profit_factor"]
         return "∞" if v is None and m["wins"] > 0 else f"{v:.2f}"
 

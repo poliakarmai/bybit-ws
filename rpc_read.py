@@ -12,6 +12,7 @@ from .state_db import db as _db
 
 
 class RpcReadMixin:
+    """Read-only эндпоинты HTTP-API: состояние, позиции, ордера, метрики, риск, сигналы, конфиг."""
     def _handle_index(self):
         _rt._json_response(self, {
             "service": "bybit-ws-rpc",

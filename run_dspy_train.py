@@ -9,6 +9,11 @@ import sys
 
 
 def main():
+    """Читает DEEPSEEK_API_KEY из ~/.hermes/.env, выставляет OPENAI_API_KEY/OPENAI_BASE_URL на DeepSeek
+    и запускает dspy_optimizer.py --train.
+
+    Возвращает код возврата сабпроцесса; если ключ отсутствует или плейсхолдер — выход 0 (обучение пропущено).
+    """
     # Read DeepSeek key from Hermes .env
     env_path = os.path.expanduser('~/.hermes/.env')
     api_key = None
