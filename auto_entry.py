@@ -1,4 +1,5 @@
 """Авто-вход по 9-метричному скорингу (v4.0)."""
+import fcntl
 import json
 import os
 import time
@@ -683,6 +684,158 @@ def format_regime_tag(regime_name: str) -> str:
             f'{REGIME_LABELS.get(regime_name, regime_name)}')
 
 
+# ── Pre-trade gate (детерминированные правила ПОСЛЕ стратегии) ──
+_LOCK_TMPL = os.path.join(DATA_DIR, 'locks', '{sym}.lock')
+_GATE_DAY_PNL_FILE = os.path.join(DATA_DIR, 'gate_day_pnl.json')
+
+
+def _gate_lock_path(sym: str) -> str:
+    """Путь lock-файла символа (окружение не нужно — нужен сам файл)."""
+    return _LOCK_TMPL.format(sym=sym)
+
+
+def _gate_instrument_limits(sym: str) -> tuple[float, float]:
+    """(minOrderAmt, minOrderQty) символа из instruments-info с кешем на процесс.
+
+    Отдельно от `_get_qty_limits` (auto_tp), потому что гейту нужен ещё и
+    минимальный НОТИОНАЛ: лот 1 ед. по $0.001 и по $700 — разные сделки.
+    Кешируется только успешный ответ: одна сетевая ошибка не должна до
+    рестарта процесса отключать правило минимального лота.
+    """
+    cache = _gate_instrument_limits.__dict__.setdefault('_cache', {})
+    if sym in cache:
+        return cache[sym]
+    amt = qty = 0.0
+    try:
+        data = bybit('GET', f'/v5/market/instruments-info?category=linear&symbol={sym}')
+        if data and data.get('retCode') == 0:
+            instruments = data['result'].get('list', [])
+            if instruments:
+                lf = instruments[0].get('lotSizeFilter', {})
+                amt = float(lf.get('minOrderAmt') or 0)
+                qty = float(lf.get('minOrderQty') or 0)
+                if amt > 0 or qty > 0:
+                    cache[sym] = (amt, qty)     # кеш только по факту данных
+                    return cache[sym]
+                log_event(f'⚠️ GATE {sym}: instruments-info без minOrderAmt/minOrderQty')
+                return (0.0, 0.0)
+    except Exception as e:
+        log_event(f'⚠️ GATE {sym}: instruments-info недоступен: {e}')
+    return (0.0, 0.0)      # не кешируем: следующий вход попробует снова
+
+
+def _gate_day_pnl_pct() -> float:
+    """Дневной PnL в % капитала для правила 2.
+
+    В auto_entry нет учёта дневного PnL (дневной лимит считает сделки, не
+    деньги), поэтому берём значение, если его положил внешний контур; нет
+    файла — 0.0, то есть правило не блокирует.
+    """
+    try:
+        with open(_GATE_DAY_PNL_FILE, encoding='utf-8') as f:
+            return float(json.load(f).get('day_pnl_pct', 0.0))
+    except FileNotFoundError:
+        return 0.0        # внешний контур дневной PnL не публикует — правило не блокирует
+    except Exception as e:
+        log_event(f'⚠️ GATE: day_pnl_pct не прочитан ({type(e).__name__}: {e})')
+        return 0.0
+
+
+def _gate_stop_price(bb2: dict, price: float) -> float:
+    """Стоп там, где его реально ставит auto_sl: `bb['lower'] * 0.93`.
+
+    Источник истины — bybit_ws/auto_sl.py (sl_price = bb['lower'] * 0.93, фолбэк
+    mark × 0.93). Гейт обязан валидировать РЕАЛЬНЫЙ стоп: со стопом 2×ATR R:R
+    падает ниже 1.5 и вход блокируется на здоровом рынке (замер GRAM 14.12.2026:
+    2 ATR = 13.7% против цели 10.7% → R:R 0.78 вместо 2.06).
+    """
+    lower = float((bb2 or {}).get('lower') or 0)
+    if lower > 0:
+        return lower * 0.93
+    return price * 0.93
+
+
+def _gate_market_context(sym: str, tf_seconds: float = 86400.0) -> dict:
+    """Рыночный контекст для гейта одним запросом kline.
+
+    Возвращает {'last_close': float, 'data_age_s': float, 'adv_usd': float}:
+    закрытие и оборот последнего ЗАКРЫТОГО бара + возраст его конца.
+    Возраст считается от `start + tf`, иначе незакрытая свеча даёт age < tf
+    и правило свежести не срабатывает никогда (порог max(300, 2*tf)).
+    Сетевой вызов здесь — до flock, чтобы не держать лок символа на сети.
+    """
+    try:
+        data = bybit('GET', f'/v5/market/kline?category=linear&symbol={sym}'
+                            f'&interval=D&limit=25')
+        bars = (data or {}).get('result', {}).get('list', []) or []
+        now_ms = time.time() * 1000.0
+        tf_ms = tf_seconds * 1000.0
+        closed = []
+        for bar in bars:
+            try:
+                start_ms = float(bar[0])
+                close = float(bar[4])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if start_ms + tf_ms <= now_ms:          # бар уже закрыт
+                closed.append({'start_ms': start_ms, 'close': close,
+                               'turnover': float(bar[6]) if len(bar) > 6 else 0.0})
+        if not closed:
+            raise ValueError('в kline нет закрытых баров')
+        closed.sort(key=lambda b: b['start_ms'])
+        last = closed[-1]
+        turnovers = [b['turnover'] for b in closed[-20:] if b['turnover'] > 0]
+        return {
+            'last_close': last['close'],
+            'data_age_s': max(0.0, (now_ms - (last['start_ms'] + tf_ms)) / 1000.0),
+            'adv_usd': (sum(turnovers) / len(turnovers)) if turnovers else 0.0,
+        }
+    except Exception as e:
+        log_event(f'⚠️ GATE {sym}: рыночный контекст не получен ({type(e).__name__}: {e})')
+    # fail-closed: без kline возраст неизвестен → данные считаются протухшими
+    return {'last_close': 0.0, 'data_age_s': float('inf'), 'adv_usd': 0.0}
+
+
+def _gate_check_for_long(sym: str, price: float, bb2: dict, ctx: dict | None = None):
+    """Собрать план и прогнать его через `bybit_ws.gate.check`.
+
+    Возвращает (result, plan). Исключения НЕ ловятся здесь — обёртка на месте
+    вызова обязана превратить их в пропуск входа (fail-closed).
+    """
+    from .gate import check as gate_check
+    from .journal import calibration as _cal
+    from .position_sizing import get_atr, get_deposit
+
+    atr = get_atr(sym, 'D')
+    if atr is None:
+        raise ValueError(f'ATR недоступен для {sym} — fail-closed')
+    min_amt, min_qty = _gate_instrument_limits(sym)
+    try:
+        resolved = _cal.resolved_calls_count()
+    except Exception:
+        resolved = 0
+    ctx = ctx or _gate_market_context(sym)
+    plan = {
+        'capital': get_deposit(),
+        'side': 'long',
+        'entry': price,
+        'stop': _gate_stop_price(bb2, price),
+        'target': bb2.get('middle', 0) or 0,
+        'atr': atr,
+        'last_close': ctx.get('last_close') or price,   # нет закрытия — не выдумываем погоню
+        'data_age_s': ctx.get('data_age_s', float('inf')),
+        'adv_usd': ctx.get('adv_usd', 0.0),
+        'tf_seconds': 86400,
+        'instrument': 'perp',
+        'min_order_amt': min_amt,
+        'min_order_qty': min_qty,
+        'p_win': 0.5,
+        'resolved_calls': resolved,
+        'day_pnl_pct': _gate_day_pnl_pct(),
+    }
+    return gate_check(plan), plan
+
+
 def auto_entry_scan(positions):
     """Скрининг и авто-вход по 9-метричному скорингу (v4.0 + LSTM-режим 5.4)."""
     entries = []
@@ -1062,6 +1215,65 @@ def auto_entry_scan(positions):
 
             # ── Плечо стратегии на биржу ДО ордера (этап 2 аудита) ──
             lev = apply_entry_leverage(sym, 'Buy')
+
+            # ── Pre-trade gate: детерминированные правила ПОСЛЕ стратегии ──
+            # Порядок обязателен: гейт может только ужесточить вход, поэтому
+            # стоит последним — на уже посчитанном qty и выставленном плече.
+            # Любая ошибка → вход пропускается (fail-closed): сломанный гейт
+            # не должен открывать сделки «как раньше».
+            try:
+                from .journal import calibration as _cal
+                _gate_enforce = os.environ.get('BYBIT_GATE_ENFORCE', '0') == '1'
+                # Сеть (kline, ATR, instruments-info) — ДО лока: иначе лок
+                # символа держится на сетевом вызове и цикл встаёт в очередь.
+                _gate_ctx = _gate_market_context(sym)
+                _lock_dir = os.path.join(DATA_DIR, 'locks')
+                os.makedirs(_lock_dir, exist_ok=True)
+                _lock_fh = open(_gate_lock_path(sym), 'w')
+                try:
+                    fcntl.flock(_lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    _lock_fh.close()
+                    log_event(f'⛔ GATE LOCK {sym}: символ уже проверяется другим циклом — вход пропущен')
+                    continue
+                try:
+                    _gate_res, _gate_plan = _gate_check_for_long(sym, price, bb2, _gate_ctx)
+                    _gate_verdict = _gate_res['verdict']
+                    _gate_reasons = '; '.join(_gate_res['reasons']) or '—'
+                    if _gate_enforce and _gate_verdict == 'NO-GO':
+                        log_event(f'🧮 GATE {sym}: NO-GO — {_gate_reasons}')
+                        continue
+                    if _gate_enforce and _gate_verdict == 'GO SMALLER':
+                        _gate_qty = float(_gate_res['qty'] or 0)
+                        if _gate_qty < qty:
+                            log_event(f'🧮 GATE {sym}: GO SMALLER — qty {qty} → {_gate_qty} '
+                                      f'({_gate_reasons})')
+                            qty = _gate_qty
+                        else:
+                            log_event(f'🧮 GATE {sym}: GO SMALLER — стратегия меньше гейта '
+                                      f'({qty} vs {_gate_qty}), оставляем {qty}')
+                    else:
+                        log_event(f'🧮 GATE [log] {sym}: {_gate_verdict} — {_gate_reasons}')
+                    # прогноз в журнал калибровки — независимо от режима
+                    try:
+                        _cal.record_call({
+                            'symbol': sym, 'side': 'long',
+                            'entry': price,
+                            'stop': _gate_plan['stop'],
+                            'target': _gate_plan['target'],
+                            'p_win': _gate_plan.get('p_win', 0.5),
+                            'gate_verdict': _gate_verdict,
+                            'qty': qty,
+                        })
+                    except Exception as _je:
+                        # журнал не блокирует вход: это телеметрия, не риск
+                        log_event(f'⚠️ GATE JOURNAL {sym}: {type(_je).__name__}: {_je}')
+                finally:
+                    fcntl.flock(_lock_fh.fileno(), fcntl.LOCK_UN)
+                    _lock_fh.close()
+            except Exception as _ge:
+                log_event(f'⛔ GATE ERROR {sym}: {type(_ge).__name__}: {_ge} — вход пропущен')
+                continue
 
             # PostOnly: вход только maker-ом (0.02% вместо 0.055%). Если ордер
             # пересекает спред, биржа его отклоняет — вход теряется, а не
