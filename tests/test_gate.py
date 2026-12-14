@@ -350,6 +350,7 @@ def test_cli_go_exit_0():
     r = _run_cli({
         'capital': 500, 'side': 'long', 'entry': 0.745, 'stop': 0.66,
         'target': 0.90, 'atr': 0.0686, 'last_close': 0.767, 'data_age_s': 60,
+        'day_pnl_pct': 0.0,          # обязательное поле: None → NO-GO (fail-closed)
         'tf_seconds': 86400, 'instrument': 'spot', 'min_order_amt': 5,
     })
     assert r.returncode == 0, r.stderr

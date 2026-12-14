@@ -154,6 +154,8 @@ def scan(monkeypatch, tmp_path):
     monkeypatch.setenv('TRADE_GATE_KILL_SWITCH', str(tmp_path / 'KILL'))
     monkeypatch.setattr(position_sizing, 'get_atr', lambda sym, iv='D', **k: ATR)
     monkeypatch.setattr(position_sizing, 'get_deposit', lambda: state['capital'])
+    # дневной PnL: в тесте — фиксированный 0.0, иначе читается живой risk_manager
+    monkeypatch.setattr(ae, '_gate_day_pnl_pct', lambda: 0.0)
 
     # журнал калибровки: путь в tmp, чтобы не писать в боевой DATA_DIR
     from bybit_ws.journal import calibration

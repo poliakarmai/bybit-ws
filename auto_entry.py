@@ -724,21 +724,31 @@ def _gate_instrument_limits(sym: str) -> tuple[float, float]:
     return (0.0, 0.0)      # не кешируем: следующий вход попробует снова
 
 
-def _gate_day_pnl_pct() -> float:
-    """Дневной PnL в % капитала для правила 2.
+def _gate_day_pnl_pct() -> float | None:
+    """Дневной PnL в % капитала: risk_manager (SSOT) → файл → None.
 
-    В auto_entry нет учёта дневного PnL (дневной лимит считает сделки, не
-    деньги), поэтому берём значение, если его положил внешний контур; нет
-    файла — 0.0, то есть правило не блокирует.
+    None означает «источника нет» — гейт закрывает вход (fail-closed). Ноль
+    вместо None маскировал бы отключённый дневной лимит: «PnL ровно 0%» и
+    «PnL неизвестен» — разные состояния, а последствие у них одно — вход.
     """
     try:
+        from .position_sizing import get_deposit
+        from .risk_manager import get_daily_pnl
+        total = float((get_daily_pnl() or {}).get('total_pnl') or 0.0)
+        deposit = float(get_deposit() or 0.0)
+        if deposit > 0:
+            return total / deposit * 100.0
+        log_event('⚠️ GATE: депозит 0 — day_pnl_pct не посчитан')
+    except Exception as e:
+        log_event(f'⚠️ GATE: risk_manager day PnL недоступен ({type(e).__name__}: {e})')
+    try:
         with open(_GATE_DAY_PNL_FILE, encoding='utf-8') as f:
-            return float(json.load(f).get('day_pnl_pct', 0.0))
+            return float(json.load(f)['day_pnl_pct'])
     except FileNotFoundError:
-        return 0.0        # внешний контур дневной PnL не публикует — правило не блокирует
+        return None          # внешний контур не публикует PnL → вход не проверен
     except Exception as e:
         log_event(f'⚠️ GATE: day_pnl_pct не прочитан ({type(e).__name__}: {e})')
-        return 0.0
+        return None
 
 
 def _gate_stop_price(bb2: dict, price: float) -> float:

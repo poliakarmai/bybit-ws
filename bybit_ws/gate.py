@@ -132,7 +132,7 @@ def check(plan):
     min_order_qty = _opt(plan, 'min_order_qty', 0.0)
     adv_usd = _opt(plan, 'adv_usd', 0.0)
     p_win = _opt(plan, 'p_win', 0.5)
-    day_pnl_pct = _opt(plan, 'day_pnl_pct', 0.0)
+    day_pnl_pct = _opt(plan, 'day_pnl_pct', None)
     resolved_calls = int(_opt(plan, 'resolved_calls', 0.0))
 
     metrics.update({
@@ -150,7 +150,10 @@ def check(plan):
         fail.append(f'kill switch не проверен ({kill_switch}): {type(e).__name__}: {e}')
 
     # ── 2. дневной стоп (граница включена: −2.0% — это уже стоп) ──
-    if day_pnl_pct <= -max_day_loss:
+    if day_pnl_pct is None:
+        # fail-closed: «источника нет» — не то же самое, что «PnL ровно ноль»
+        fail.append('day_pnl_pct отсутствует — дневной лимит не проверен')
+    elif day_pnl_pct <= -max_day_loss:
         fail.append(f'дневной PnL {day_pnl_pct:.2f}% ≤ −{max_day_loss:.1f}% — дневной стоп')
 
     # ── 3. битые входы: fail-closed, но без исключений ──
