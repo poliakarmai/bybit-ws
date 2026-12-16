@@ -31,6 +31,13 @@ _FB_MIN_DEPOSIT = 30.0     # мин депозит для торговли
 DEPOSIT_CACHE = {"value": None, "ts": 0}
 DEPOSIT_CACHE_TTL = 120    # кеш на 2 минуты
 
+# Троттлинг лога «депозит < min»: calculate_margin зовётся на КАЖДОГО кандидата
+# (десятки за цикл), без подавления один гейт давал сотни строк в час
+# (инцидент 31.10.2026: 305 строк за 1.5 суток; 539 за 6ч 16.12). Логируем
+# первое срабатывание, далее не чаще раза в час — сигнал сохраняется, спам нет.
+_DEPOSIT_LAST_LOG_TS: float = 0.0
+DEPOSIT_LOG_COOLDOWN = 3600
+
 CORRELATION_FILE = os.path.expanduser('~/.local/share/bybit-ws/correlation.json')
 CORRELATION_STALENESS = 900  # 15 минут
 CORRELATION_LIMIT_PCT = 40   # дефолт 40%
@@ -213,6 +220,21 @@ def _score_multiplier(score: float) -> float:
     return 0  # score ниже минимального порога
 
 
+def _log_deposit_block(deposit: float, min_deposit: float) -> None:
+    """Лог блокировки по депозиту с троттлингом (раз в час).
+
+    Гейт срабатывает на каждого кандидата; без подавления events.log
+    забивается сотнями идентичных строк, а watchdog получает счётчик
+    «блокировок» из спама. Сигнал (депозит низкий) сохраняется, шум — нет.
+    """
+    global _DEPOSIT_LAST_LOG_TS
+    now = time.time()
+    if now - _DEPOSIT_LAST_LOG_TS < DEPOSIT_LOG_COOLDOWN:
+        return
+    _DEPOSIT_LAST_LOG_TS = now
+    log_event(f"💸 Депозит ${deposit:.1f} < ${min_deposit} — входы заблокированы")
+
+
 def calculate_margin(score: float, risk_pct: float | None = None) -> float:
     """
     Рассчитать маржу на позицию от % депозита.
@@ -230,7 +252,7 @@ def calculate_margin(score: float, risk_pct: float | None = None) -> float:
     deposit = get_deposit()
     min_deposit = _p('min_deposit', _FB_MIN_DEPOSIT)
     if deposit < min_deposit:
-        log_event(f"💸 Депозит ${deposit:.1f} < ${min_deposit} — входы заблокированы")
+        _log_deposit_block(deposit, min_deposit)
         return 0
 
     max_pos = _p('max_positions', _FB_MAX_POSITIONS)

@@ -114,3 +114,51 @@ def test_report_keeps_real_amounts(tmp_path):
     assert top["reason"] == "💸 Депозит $N < $N — входы заблокированы"
     assert "$11.6" in top["last"] and "$30.0" in top["last"]
     assert "$11.6" in format_alert(rep) and "$N" not in format_alert(rep)
+
+
+# ── Устойчивость к троттлингу депозитного лога ──────────────────────────────
+# После подавления спама «Депозит $N < $N» пишется ~раз в час вместо сотен раз
+# за цикл. Порог «≥20 строк» тогда не набирается при ЖИВОМ сигнале, и сторож
+# замолкает навсегда. Второй критерий — число РАЗНЫХ часов с блокировками.
+
+def test_throttled_log_still_alerts_by_hours(tmp_path):
+    """6 строк (по одной в час) при нуле входов → алерт по критерию часов."""
+    lines = [_line(NOW - timedelta(hours=h), DEPOSIT) for h in range(1, 7)]
+    rep = build_report(6, 20, db_path=_db(tmp_path, []), log_path=_log(tmp_path, lines), now=NOW)
+
+    assert rep["blocks"] == 6
+    assert rep["blocked_hours"] == 6
+    assert rep["alert"] is True, "троттлинг не должен ослеплять сторожа"
+
+
+def test_single_throttled_line_no_alert(tmp_path):
+    """Одна строка в одном часу — не повод звонить (разовый случай, порог не набран)."""
+    lines = [_line(NOW - timedelta(hours=1), DEPOSIT)]
+    rep = build_report(6, 20, db_path=_db(tmp_path, []), log_path=_log(tmp_path, lines), now=NOW)
+
+    assert rep["blocks"] == 1
+    assert rep["blocked_hours"] == 1
+    assert rep["alert"] is False
+
+
+def test_many_lines_same_hour_counts_one_hour(tmp_path):
+    """Сотня строк в одном часу = 1 час, но порог по строкам всё равно срабатывает."""
+    lines = [_line(NOW - timedelta(minutes=m), DEPOSIT) for m in range(1, 40)]
+    rep = build_report(6, 20, db_path=_db(tmp_path, []), log_path=_log(tmp_path, lines), now=NOW)
+
+    assert rep["blocked_hours"] == 1
+    assert rep["blocks"] == 39
+    assert rep["alert"] is True, "старый критерий по количеству строк должен работать"
+
+
+def test_should_alert_hours_criterion():
+    """Прямой тест нового правила should_alert."""
+    # входов нет, строк мало, но блокировки идут 3 разных часа → алерт
+    assert should_alert(0, 3, 20, n_hours=3) is True
+    # два часа — ниже порога
+    assert should_alert(0, 2, 20, n_hours=2) is False
+    # входы есть — тихо независимо от блокировок
+    assert should_alert(1, 999, 20, n_hours=24) is False
+    # старый путь без n_hours не ломается
+    assert should_alert(0, 25, 20) is True
+    assert should_alert(0, 25, 20, n_hours=0) is True

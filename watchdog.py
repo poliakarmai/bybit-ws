@@ -60,11 +60,16 @@ def reason_key(msg: str) -> str:
 
 
 def scan_log(lines: list[str], since: datetime,
-             samples: dict[str, str] | None = None) -> tuple[Counter, datetime | None]:
+             samples: dict[str, str] | None = None,
+             hours_seen: set | None = None) -> tuple[Counter, datetime | None]:
     """Группировка блокирующих строк окна по причине + время последней.
 
     samples: если передан — заполняется последним сырым текстом по каждому ключу,
     чтобы в отчёте рядом с нормализованным «Депозит $N < $N» были реальные суммы.
+    hours_seen: если передан — заполняется множеством (причина, год-месяц-день-час),
+    т.е. числом РАЗНЫХ часов, в которые причина срабатывала. Это метрика,
+    устойчивая к троттлингу лога: после подавления спама «Депозит» пишется
+    раз в час, и счётчик строк упал бы с 500 до 6, ослепив сторожа.
     """
     reasons: Counter = Counter()
     last: datetime | None = None
@@ -83,6 +88,8 @@ def scan_log(lines: list[str], since: datetime,
             continue
         key = reason_key(msg)
         reasons[key] += 1
+        if hours_seen is not None:
+            hours_seen.add((key, ts.strftime("%Y-%m-%d %H")))
         if samples is not None:
             samples[key] = msg
         if last is None or ts > last:
@@ -107,9 +114,20 @@ def count_entries(since_ts: float, db_path: Path | None = None) -> int:
         con.close()
 
 
-def should_alert(entries: int, n_blocks: int, min_blocks: int) -> bool:
-    """Алерт: входов нет совсем, а блокировок много — значит сигналы есть и режутся."""
-    return entries == 0 and n_blocks >= min_blocks
+def should_alert(entries: int, n_blocks: int, min_blocks: int,
+                 n_hours: int | None = None, min_hours: int = 3) -> bool:
+    """Алерт: входов нет совсем, а блокировки идут регулярно — сигналы режутся.
+
+    Два независимых критерия, любой достаточен:
+
+    - ``n_blocks >= min_blocks`` — много строк (естественно при неотроттленном логе);
+    - ``n_hours >= min_hours`` — блокировка повторяется много РАЗНЫХ часов подряд.
+      Это главный критерий после троттлинга депозитного лога: строк станет ~1/час,
+      и порог по количеству строк уже не наберётся при живом сигнале.
+    """
+    if entries != 0:
+        return False
+    return n_blocks >= min_blocks or (n_hours or 0) >= min_hours
 
 
 def build_report(hours: int, min_blocks: int, db_path: Path | None = None,
@@ -127,9 +145,11 @@ def build_report(hours: int, min_blocks: int, db_path: Path | None = None,
     since = now - timedelta(hours=hours)
     lines = tail_lines(Path(log_path or EVENTS_LOG_PATH))
     samples: dict[str, str] = {}
-    reasons, last_block = scan_log(lines, since, samples)
+    hours_seen: set = set()
+    reasons, last_block = scan_log(lines, since, samples, hours_seen)
     entries = count_entries(since.timestamp(), db_path)
     n_blocks = sum(reasons.values())
+    n_hours = len({h for _, h in hours_seen})
     top = [{"reason": r, "count": c,
             "last": samples.get(r, "")[:160]} for r, c in reasons.most_common(3)]
     return {
@@ -137,10 +157,11 @@ def build_report(hours: int, min_blocks: int, db_path: Path | None = None,
         "since": since.strftime("%Y-%m-%d %H:%M:%S"),
         "entries": entries,
         "blocks": n_blocks,
+        "blocked_hours": n_hours,
         "min_blocks": min_blocks,
         "top_reasons": top,
         "last_block_at": last_block.strftime("%Y-%m-%d %H:%M:%S") if last_block else None,
-        "alert": should_alert(entries, n_blocks, min_blocks),
+        "alert": should_alert(entries, n_blocks, min_blocks, n_hours),
     }
 
 
@@ -176,7 +197,8 @@ def main(argv=None) -> int:
         print(json.dumps(rep, ensure_ascii=False, indent=2))
     else:
         print(f"окно {rep['window_hours']}ч с {rep['since']}: входов {rep['entries']}, "
-              f"блокировок {rep['blocks']} (порог {rep['min_blocks']})"
+              f"блокировок {rep['blocks']} в {rep['blocked_hours']} разн. часах "
+              f"(порог {rep['min_blocks']} строк или 3 часа)"
               + (f", последняя {rep['last_block_at']}" if rep["last_block_at"] else ""))
         for t in rep["top_reasons"]:
             print(f"  ×{t['count']:5d}  {t['reason']}")
