@@ -8,6 +8,152 @@ from . import rpc_transport as _rt
 from .alerts import add_alert, log_event
 from .rpc_state import _guard_paused, rpc_state
 
+# Таймфреймы RPC /scan в секундах (для гейта: порог свежести = max(300, 2×tf))
+TF_SECONDS_MAP = {'D': 86400, 'W': 604800, '4h': 14400, '1h': 3600,
+                  '15m': 900, '5m': 300, '3m': 180}
+
+
+def build_scan_gate_plan(s: dict, capital: float, tf_seconds: float,
+                         atr, data_age_s, day_pnl_pct, resolved_calls: int) -> dict:
+    """Гейт-план для сигнала скана — уровни по конвенциям, которые бот
+    показывает юзеру (gridsignal-bot.py format_signal_*_full):
+
+    LONG:  entry=lower*0.97, stop=lower*0.93 (конвенция auto_sl), target=middle;
+    SHORT: entry=price*1.02, stop=entry*(1+sl_pct), target=middle,
+           sl_pct=5% для шлака C/D и 7% для S/A/B (детерминированно, как в боте).
+
+    Гейт валидирует РЕАЛЬНЫЙ стоп, а не абстрактный (скилл bybit-ws-ops:
+    R:R считать от той же конвенции стопа, что выставляет прод). ATR=None →
+    nan → fail-closed NO-GO 'atr отсутствует' (конвенция auto_entry).
+    """
+    mode = str(s.get('mode', 'LONG')).upper()
+    middle = s.get('middle_bb') or 0
+    if mode == 'SHORT':
+        entry = (s.get('price') or 0) * 1.02
+        tier = s.get('tier', 'C')
+        sl_pct = 0.05 if tier in ('C', 'D') else 0.07
+        stop = entry * (1 + sl_pct)
+    else:
+        lower = s.get('lower_bb') or 0
+        entry = lower * 0.97
+        stop = lower * 0.93
+    return {
+        'capital': capital, 'side': 'short' if mode == 'SHORT' else 'long',
+        'entry': entry, 'stop': stop, 'target': middle,
+        'atr': atr if atr is not None else float('nan'),
+        # Лимитный вход: юзер входит лимиткой на уровне entry — в момент
+        # исполнения last_close ≈ entry, и правило погони (калиброванное для
+        # market-входов auto_entry) структурно выполнено. Сравнение planned
+        # entry с текущей ценой было бы category error для лимитки.
+        'last_close': entry,
+        'data_age_s': data_age_s,
+        'adv_usd': s.get('turnover', 0),
+        'tf_seconds': tf_seconds, 'instrument': 'perp',
+        # Мин. лот: advisory-скан не знает лимиты инструмента → правило
+        # пропускается (benign default гейта), не fail-closed.
+        'min_order_amt': 0.0, 'min_order_qty': 0.0,
+        'p_win': 0.5, 'resolved_calls': resolved_calls,
+        'day_pnl_pct': day_pnl_pct,
+    }
+
+
+def _fetch_atr_and_age(sym: str, interval: str, tf_seconds: float):
+    """ATR(14) и возраст данных (сек от конца последнего ЗАКРЫТОГО бара).
+
+    WS kline-кеш монитора → REST-фолбэк. fail-closed: (None, inf) если
+    свечей нет — гейт выдаст NO-GO с честной причиной, а не выдуманный ATR.
+    Время в кеше и REST — миллисекунды (Bybit 'start'), нормализуем в секунды.
+    """
+    from .ws_client import get_kline
+    rows = None                                   # [(start_s, high, low, close)]
+    klines = get_kline(sym, interval)
+    if klines and len(klines) >= 15:
+        rows = _parse_kline_rows(klines)
+    if not rows:
+        try:
+            from . import api
+            r = api.bybit('GET', f'/v5/market/kline?category=linear&symbol={sym}'
+                                 f'&interval={interval}&limit=25')
+            bars = (r or {}).get('result', {}).get('list', []) or []
+            parsed = _parse_kline_rows(list(reversed(bars)))   # Bybit: новые первыми
+            if len(parsed) >= 15:
+                rows = parsed
+        except Exception as e:
+            log_event(f'⚠️ rpc scan: ATR kline fetch failed {sym}: '
+                      f'{type(e).__name__}: {e}')
+    if not rows:
+        return None, float('inf')
+
+    trs = []
+    for i in range(1, len(rows)):
+        prev_c = rows[i - 1][3]
+        _, h, l, _ = rows[i]
+        trs.append(max(h - l, abs(h - prev_c), abs(l - prev_c)))
+    tail = trs[-14:]
+    atr = sum(tail) / len(tail) if tail else None
+
+    now_s = time.time()
+    closed = [row for row in rows if row[0] + tf_seconds <= now_s]
+    if not closed:
+        return atr, float('inf')                  # все бары незакрыты → возраст не проверен
+    return atr, now_s - (closed[-1][0] + tf_seconds)
+
+
+def _parse_kline_rows(bars: list) -> list:
+    """Строки свечей → [(start_s, high, low, close)]; битые строки пропускаются."""
+    out = []
+    for bar in bars:
+        try:
+            start = float(bar[0])
+            start_s = start / 1000.0 if start > 1e12 else start
+            out.append((start_s, float(bar[2]), float(bar[3]), float(bar[4])))
+        except (TypeError, ValueError, IndexError):
+            continue
+    return out
+
+
+def _attach_gate_verdicts(candidates: list, interval: str, body: dict) -> None:
+    """Прикрепить гейт-вердикт (gate.check) к топ-N сигналам скана.
+
+    Account-level поля (day_pnl_pct, resolved_calls) — общие для всех сигналов,
+    считаются один раз. capital — из запроса (депозит юзера бота) или
+    get_deposit() (equity счёта, кеш 2 мин). Ошибка гейта на символе → NO-GO
+    с причиной, а не падение скана.
+    """
+    from . import gate
+    from .journal import calibration as _cal
+
+    tf_seconds = float(TF_SECONDS_MAP.get(interval, 86400))
+    try:
+        resolved = _cal.resolved_calls_count()
+    except Exception:
+        resolved = 0
+    try:
+        from .auto_entry import _gate_day_pnl_pct
+        day_pnl = _gate_day_pnl_pct()
+    except Exception as e:
+        log_event(f'⚠️ rpc scan: day_pnl_pct недоступен ({type(e).__name__}: {e})')
+        day_pnl = None
+    try:
+        from .position_sizing import get_deposit
+        capital = float(body.get('capital') or 0) or get_deposit()
+    except Exception:
+        capital = 0.0
+
+    for s in candidates:
+        try:
+            atr, age_s = _fetch_atr_and_age(s['symbol'], interval, tf_seconds)
+            plan = build_scan_gate_plan(s, capital, tf_seconds, atr, age_s,
+                                        day_pnl, resolved)
+            res = gate.check(plan)
+        except Exception as e:
+            res = {'verdict': 'NO-GO', 'qty': 0.0,
+                   'reasons': [f'гейт не посчитан: {type(e).__name__}: {e}']}
+        reasons = res.get('reasons')
+        s['gate'] = {'verdict': res.get('verdict', 'NO-GO'),
+                     'qty': res.get('qty', 0.0),
+                     'reasons': reasons[:2] if isinstance(reasons, list) else []}
+
 
 class RpcTradeMixin:
     """Торговые эндпоинты HTTP-API (POST): скан, вход/закрытие позиции, расчётqty, перевод SL."""
@@ -30,7 +176,7 @@ class RpcTradeMixin:
             return _rt._error(self, 'Invalid mode', f'mode must be long/short, got {mode}', 400)
 
         interval = body.get('interval', 'D')
-        if interval not in ('D', 'W', '4h', '1h', '15m', '5m'):
+        if interval not in ('D', 'W', '4h', '1h', '15m', '5m', '3m'):
             return _rt._error(self, 'Invalid interval', f'interval={interval}', 400)
 
         try:
@@ -69,6 +215,8 @@ class RpcTradeMixin:
 
             tickers = ticker_resp.get('result', {}).get('list', [])
             tickers.sort(key=lambda t: float(t.get('turnover24h', 0)), reverse=True)
+            funding_map = {t['symbol']: float(t.get('fundingRate') or 0)
+                           for t in tickers}
 
             # Мемкоины и ETF/акции — НЕ крипта для скан-ботов. ETF-лист расширяемый.
             # Explicit-запрос (/scan SOXLUSDT) всё же разрешён — фильтруется только автоподбор.
@@ -135,7 +283,8 @@ class RpcTradeMixin:
             candidates = []
             for sym, bb, mark, turnover in ws_hits:
                 self._score_candidate(candidates, sym, bb, mark, mode, interval,
-                                      turnover=turnover, force=bool(requested))
+                                      turnover=turnover, force=bool(requested),
+                                      funding=funding_map.get(sym, 0.0))
             ticker_map = {t["symbol"]: float(t.get("turnover24h", 0)) for t in tickers}
             for sym, bb in rest_results.items():
                 if bb:
@@ -146,10 +295,15 @@ class RpcTradeMixin:
                             mark = float(t.get('lastPrice', 0))
                             break
                     self._score_candidate(candidates, sym, bb, mark, mode, interval,
-                                          turnover=ticker_map.get(sym, 0), force=bool(requested))
+                                          turnover=ticker_map.get(sym, 0),
+                                          force=bool(requested),
+                                          funding=funding_map.get(sym, 0.0))
 
             candidates.sort(key=lambda s: s['score'], reverse=True)
-            _rt._json_response(self, candidates[:limit])
+            top = candidates[:limit]
+            # Гейт-вердикт для топ-N (v5.1): GO/GO SMALLER/NO-GO по gate.check
+            _attach_gate_verdicts(top, interval, body)
+            _rt._json_response(self, top)
 
         except Exception as e:
             import logging
@@ -158,32 +312,99 @@ class RpcTradeMixin:
 
 
     def _score_candidate(self, candidates, sym, bb, mark, mode, interval, turnover=0.0,
-                         force=False):
-        """Добавить кандидата в список если проходит фильтр BB% (force=True — без фильтра)."""
-        bb_pct = bb.get('bb_pct', 50)
+                         force=False, funding=0.0):
+        """Добавить кандидата через 9-метричный скоринг (signal_scoring, v5.1).
+
+        Источники метрик: BB — WS-кеш/REST-кеш монитора; RSI и серия дней —
+        из bb-dict (REST-кеш) либо досчитываются по WS kline-кешу; W-BB —
+        WS-кеш (монитор подписан на W); M-BB недоступен → wm деградирует до
+        одностороннего (3). absent-данные дают честную деградацию (rsi→1,
+        streak→0), а не выдуманные значения. force=True (явный запрос
+        тикера) — порог скоринга не применяется, авто-пропуски остаются.
+        """
+        from . import signal_scoring
+        from .ws_client import get_bb, get_kline
+
+        bb_pos = bb.get('bb_pct', 50)
+
+        # ── Досчёт RSI / серии дней по kline-кешу, если нет в bb-кеше ──
+        rsi = bb.get('bb_rsi')
+        streak = bb.get('bb_down_days', 0)
+        klines = get_kline(sym, interval)
+        if klines and len(klines) >= 15:
+            closes = [float(k[4]) for k in klines]
+            if rsi is None:
+                w = closes[-15:]
+                gains = sum(max(w[j] - w[j - 1], 0) for j in range(1, len(w)))
+                losses = sum(max(w[j - 1] - w[j], 0) for j in range(1, len(w)))
+                rsi = 100 - (100 / (1 + gains / max(losses, 0.0001)))
+            if mode == 'long' and not bb.get('bb_down_days'):
+                streak = 0
+                for j in range(len(closes) - 1, 0, -1):
+                    if closes[j] < closes[j - 1]:
+                        streak += 1
+                    else:
+                        break
+            elif mode == 'short':
+                streak = 0
+                for j in range(len(closes) - 1, 0, -1):
+                    if closes[j] > closes[j - 1]:
+                        streak += 1
+                    else:
+                        break
+
+        # ── Ширина BB: из bb-dict или из upper/lower/sma (REST-кеш) ──
+        width = bb.get('bb_width')
+        if width is None:
+            up, lo, sm = bb.get('bb_upper'), bb.get('bb_lower'), bb.get('bb_sma')
+            if up and lo and sm:
+                width = (up - lo) / sm * 100
+            else:
+                width = 0.0
+
+        # ── W-BB из кеша (M-BB в кеше монитора нет — деградация wm) ──
+        bb_w = get_bb(sym, 'W')
+        w_pos = bb_w.get('bb_pct') if bb_w else None
+
+        tier = signal_scoring.TIER_MAP.get(sym, 'E')
+        metrics = {
+            'symbol': sym, 'tier': tier,
+            'bb_pos': bb_pos, 'bb_width': width,
+            'streak_days': streak, 'turnover': turnover, 'funding': funding,
+            'w_pos': w_pos, 'm_pos': None, 'rsi': rsi,
+        }
+        result = (signal_scoring.score_short(metrics) if mode == 'short'
+                  else signal_scoring.score_long(metrics))
+        if not result:
+            return                                   # авто-пропуск (tier E / BB / оборот)
+
         if not force:
-            if mode == 'long' and bb_pct > 35:
+            threshold = 3.5 if mode == 'long' else 3.0   # пороги как в scanner.scan()
+            if result['score'] < threshold:
                 return
-            if mode == 'short' and bb_pct < 65:
-                return
-        score = round(min(10.0, max(0, (35 - bb_pct) * 0.4) if mode == 'long'
-                      else max(0, (bb_pct - 65) * 0.4)), 1)
-        candidates.append({
+
+        cand = {
             'symbol': sym,
             'side': 'Buy' if mode == 'long' else 'Sell',
-            'score': score,
+            'score': result['score'],
             'price': mark,
-            'bb_pct': round(bb_pct, 1),
-            'bb_pos': round(bb_pct, 1),
+            'bb_pct': round(bb_pos, 1),
+            'bb_pos': round(bb_pos, 1),
             'lower_bb': bb.get('bb_lower'),
             'upper_bb': bb.get('bb_upper'),
             'middle_bb': bb.get('bb_sma'),
-            'down_days': bb.get('bb_down_days', 0),
             'turnover': turnover,
-            'rsi': bb.get('bb_rsi'),
+            'funding': funding,
+            'tier': tier,
+            'rsi': round(rsi, 1) if rsi is not None else None,
             'mode': mode.upper(),
             'interval': interval,
-        })
+        }
+        if mode == 'long':
+            cand['down_days'] = streak
+        else:
+            cand['up_days'] = streak
+        candidates.append(cand)
 
 
     def _handle_enter(self, body: dict):

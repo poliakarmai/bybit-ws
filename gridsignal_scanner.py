@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-GridSignal Scanner v4.0 — модуль скоринга для Telegram-бота.
+GridSignal Scanner v5.1 — модуль скоринга для Telegram-бота.
+v5.1: формулы 9-метрик перенесены в bybit_ws.signal_scoring (единый источник
+для RPC /scan монитора); поведение v4.x сохранено (golden-тесты).
 v4.0: SHORT-режим, честный Multi-TF (D/5/3), RSI(14) метрика.
 Полный 9-метричный анализ топ-50 монет, возвращает топ-5 сигналов
 для стратегии Bollinger Grid (LONG + SHORT).
@@ -13,31 +15,19 @@ import json
 import math
 import subprocess
 
+from bybit_ws import signal_scoring
 from bybit_ws.api import bybit
 
 # ═══════════════════════════════════════════════════════════════
 # TIER MAP
 # ═══════════════════════════════════════════════════════════════
-TIER_MAP = {
-    'BTCUSDT': 'S', 'ETHUSDT': 'S',
-    'SOLUSDT': 'A', 'LTCUSDT': 'A', 'XRPUSDT': 'A', 'ADAUSDT': 'A',
-    'DOTUSDT': 'A', 'LINKUSDT': 'A', 'UNIUSDT': 'A', 'AVAXUSDT': 'A',
-    'SUIUSDT': 'A', 'NEARUSDT': 'A', 'APTUSDT': 'A',
-    'ARBUSDT': 'B', 'OPUSDT': 'B', 'AAVEUSDT': 'B', 'INJUSDT': 'B',
-    'ONDOUSDT': 'B', 'ENAUSDT': 'B', 'FETUSDT': 'B', 'WLDUSDT': 'B',
-    'ATOMUSDT': 'B', 'ALGOUSDT': 'B', 'RUNEUSDT': 'B',
-    'ACHUSDT': 'C', 'ASTERUSDT': 'C', 'GRAMUSDT': 'C', 'HYPEUSDT': 'C',
-    'ZECUSDT': 'C', 'BCHUSDT': 'C', 'EGLDUSDT': 'C', 'VETUSDT': 'C',
-    'FILUSDT': 'C', 'SANDUSDT': 'C', 'MANAUSDT': 'C', 'GALAUSDT': 'C',
-    'DOGEUSDT': 'D', 'SHIBUSDT': 'D', 'PEPEUSDT': 'D',
-}
-TIER_SCORE = {'S': 10, 'A': 8, 'B': 6, 'C': 4, 'D': 2, 'E': 0}
-
+# Тиры и списки — в signal_scoring (единый источник формул для RPC /scan, v5.1)
+TIER_MAP = signal_scoring.TIER_MAP
+TIER_SCORE = signal_scoring.TIER_SCORE
 # Для SHORT: чем ниже тир — тем лучше для шорта (меньше ликвидности = легче падает)
-TIER_SCORE_SHORT = {'S': 1, 'A': 3, 'B': 5, 'C': 7, 'D': 9, 'E': 0}
-
+TIER_SCORE_SHORT = signal_scoring.TIER_SCORE_SHORT
 # Чёрный список — Tier E, мусор
-BLACKLIST = {'TRUMPUSDT', 'MELANIAUSDT', 'BONKUSDT', 'FLOKIUSDT', 'WIFUSDT'}
+BLACKLIST = signal_scoring.BLACKLIST
 
 
 def run_bybit(*args: str) -> dict:
@@ -170,13 +160,12 @@ def score_coin(symbol: str, ticker: dict, interval: str = 'D') -> dict | None:
     """Полный 9-метричный LONG скоринг монеты. v4.0: +RSI, +честный TF."""
     if symbol in BANNED_SYMBOLS:
         return None
-    # ── Фундамент (вес ×1, макс 10) ──
+    # ── Фундамент ──
     tier = TIER_MAP.get(symbol, 'E')
     if tier == 'E':
         return None
-    fundamental = TIER_SCORE[tier]
 
-    # ── BB на заданном TF (вес ×3, макс 15) ──
+    # ── BB на заданном TF ──
     candles = get_candles(symbol, interval, 30)
     if not candles or len(candles) < 20:
         return None
@@ -184,105 +173,35 @@ def score_coin(symbol: str, ticker: dict, interval: str = 'D') -> dict | None:
     if not bb:
         return None
 
-    # Auto-skip: BB > 80%
+    # Auto-skip до дорогих W/M-запросов (порядок проверок как до v5.1)
     if bb['pos'] > 80:
         return None
-
-    # BB score
-    p = bb['pos']
-    if p < 10:   bb_score = 15
-    elif p < 25: bb_score = 12
-    elif p < 40: bb_score = 8
-    elif p < 60: bb_score = 5
-    elif p < 75: bb_score = 3
-    else:        bb_score = 1
-
-    # ── Объём (вес ×2, макс 10) ──
     turnover = float(ticker.get('turnover24h') or 0)
     if turnover < 1_000_000:
         return None
-    if turnover > 500_000_000:    vol_score = 10
-    elif turnover > 100_000_000:  vol_score = 8
-    elif turnover > 50_000_000:   vol_score = 7
-    elif turnover > 20_000_000:   vol_score = 6
-    elif turnover > 10_000_000:   vol_score = 5
-    elif turnover > 5_000_000:    vol_score = 4
-    else:                         vol_score = 2
 
-    # ── Серия падений (вес ×2, макс 10) ──
     down = count_down_days(candles)
-    if down >= 5:      down_score = 10
-    elif down >= 3:    down_score = 8
-    elif down >= 2:    down_score = 5
-    elif down >= 1:    down_score = 3
-    else:              down_score = 1
-
-    # ── Weekly + Monthly BB (вес ×1, макс 5) — всегда на Daily ──
+    funding = float(ticker.get('fundingRate', 0))
+    rsi_val = calc_rsi(candles)
     w_candles = get_candles(symbol, 'W', 30)
     m_candles = get_candles(symbol, 'M', 30)
     bb_w = calc_bb(w_candles) if w_candles else None
     bb_m = calc_bb(m_candles) if m_candles else None
 
-    wm_score = 1
-    if bb_w and bb_m:
-        if bb_w['pos'] < 50 and bb_m['pos'] < 50:
-            wm_score = 5
-        elif bb_w['pos'] < 50 or bb_m['pos'] < 50:
-            wm_score = 3
-
-    # ── Фандинг (вес ×1, макс 5) ──
-    funding = float(ticker.get('fundingRate', 0))
-    abs_f = abs(funding)
-    if abs_f < 0.00005:        fund_score = 5
-    elif abs_f < 0.0001:       fund_score = 4
-    elif abs_f < 0.0002:       fund_score = 3 if funding > 0 else 2
-    elif abs_f < 0.0004:       fund_score = 2
-    else:                      fund_score = 0
-
-    # ── Волатильность / ширина BB (вес ×1, макс 5) ──
-    w = bb['width']
-    if 3 <= w <= 8:    vola_score = 5
-    elif 1 <= w < 3 or 8 < w <= 15:   vola_score = 3
-    else:              vola_score = 1
-
-    # ── Качество отскока (вес ×1, макс 5) ──
-    quality = (bb['pos'] / 100) * bb['width']
-    if quality <= 0.5:       qscore = 5
-    elif quality <= 1.5:     qscore = 4
-    elif quality <= 3.0:     qscore = 3
-    elif quality <= 5.0:     qscore = 2
-    else:                    qscore = 1
-
-    # ── RSI (вес ×1, макс 5) — v4.0 ──
-    rsi_val = calc_rsi(candles)
-    if rsi_val is not None:
-        if rsi_val < 25:       rsi_score = 5   # перепродано
-        elif rsi_val < 30:     rsi_score = 4
-        elif rsi_val < 40:     rsi_score = 3
-        elif rsi_val < 50:     rsi_score = 2
-        elif rsi_val >= 50:    rsi_score = 1   # нейтрально/перекуплено — не помогает LONG
-    else:
-        rsi_score = 1
-
-    # ── Финальный Score ──
-    raw = (fundamental * 1) + (bb_score * 3) + (vol_score * 2) + \
-          (down_score * 2) + (wm_score * 1) + (fund_score * 1) + \
-          (vola_score * 1) + (qscore * 1) + (rsi_score * 1)
-    # Веса: 1+3+2+2+1+1+1+1+1 = 13, макс = 10+45+20+20+5+5+5+5+5 = 120
-    score = round(raw / 12.0, 1)
-
-    # ── Бонус BB-согласованности D/W/M ──
-    if bb_w and bb_m:
-        if bb['pos'] < 25 and bb_w['pos'] < 50 and bb_m['pos'] < 50:
-            score += 0.4
-        elif bb['pos'] < 50 and bb_w['pos'] < 50 and bb_m['pos'] < 50:
-            score += 0.3
-        elif bb['pos'] < 50 and (bb_w['pos'] > 75 if bb_w else False):
-            score -= 0.1
-
-    # ── RSI-бонус: перепродано + низкий BB = конфлюенс ──
-    if rsi_val is not None and rsi_val < 30 and bb['pos'] < 25:
-        score += 0.3
+    # ── Скоринг: формулы в signal_scoring (единый источник для RPC /scan).
+    # wm_strict=True: W/M всегда добираются через REST — отсутствие TF = 1,
+    # как до v5.1 (golden-тест зафиксирован поведение). ──
+    result = signal_scoring.score_long({
+        'symbol': symbol, 'tier': tier,
+        'bb_pos': bb['pos'], 'bb_width': bb['width'],
+        'streak_days': down, 'turnover': turnover, 'funding': funding,
+        'w_pos': bb_w['pos'] if bb_w else None,
+        'm_pos': bb_m['pos'] if bb_m else None,
+        'rsi': rsi_val, 'wm_strict': True,
+    })
+    if not result:
+        return None
+    score = result['score']
 
     # ── ML Score (вес ×1, макс 5) — Phase 3 ──
     ml_score_val = None
@@ -333,8 +252,8 @@ def score_short(symbol: str, ticker: dict, interval: str = 'D') -> dict | None:
     if tier == 'E':
         return None
     
-    # Для шорта: чем ниже тир — тем лучше (мусор легче шортить)
-    fundamental = TIER_SCORE_SHORT.get(tier, 0)
+    # Для шорта: чем ниже тир — тем лучше (мусор легче шортить;
+    # TIER_SCORE_SHORT — в signal_scoring)
 
     # ── BB на заданном TF ──
     candles = get_candles(symbol, interval, 30)
@@ -344,102 +263,35 @@ def score_short(symbol: str, ticker: dict, interval: str = 'D') -> dict | None:
     if not bb:
         return None
 
-    # Auto-skip: BB < 70% (нет перегрева)
+    # Auto-skip до дорогих W/M-запросов: нет перегрева
     if bb['pos'] < 70:
         return None
-
-    # BB score (инвертирован: чем выше BB — тем лучше для шорта)
-    p = bb['pos']
-    if p > 95:      bb_score = 15
-    elif p > 85:    bb_score = 12
-    elif p > 80:    bb_score = 8
-    elif p > 75:    bb_score = 5
-    else:           bb_score = 2
-
-    # ── Объём (вес ×2, макс 10) ──
     turnover = float(ticker.get('turnover24h') or 0)
     if turnover < 1_000_000:
         return None
-    if turnover > 500_000_000:    vol_score = 10
-    elif turnover > 100_000_000:  vol_score = 8
-    elif turnover > 50_000_000:   vol_score = 7
-    elif turnover > 20_000_000:   vol_score = 6
-    elif turnover > 10_000_000:   vol_score = 5
-    elif turnover > 5_000_000:    vol_score = 4
-    else:                         vol_score = 2
 
-    # ── Серия роста (вес ×2, макс 10) — памп перед шортом ──
     up = count_up_days(candles)
-    if up >= 5:      up_score = 10
-    elif up >= 3:    up_score = 8
-    elif up >= 2:    up_score = 5
-    elif up >= 1:    up_score = 3
-    else:            up_score = 1
-
-    # ── Weekly + Monthly BB (вес ×1, макс 5) ──
+    funding = float(ticker.get('fundingRate', 0))
+    rsi_val = calc_rsi(candles)
     w_candles = get_candles(symbol, 'W', 30)
     m_candles = get_candles(symbol, 'M', 30)
     bb_w = calc_bb(w_candles) if w_candles else None
     bb_m = calc_bb(m_candles) if m_candles else None
 
-    wm_score = 1
-    if bb_w and bb_m:
-        if bb_w['pos'] > 50 and bb_m['pos'] > 50:
-            wm_score = 5   # перегрет на всех TF
-        elif bb_w['pos'] > 50 or bb_m['pos'] > 50:
-            wm_score = 3
-
-    # ── Фандинг (вес ×1, макс 5) — положительный = хорошо для шорта ──
-    funding = float(ticker.get('fundingRate', 0))
-    if funding > 0.0003:       fund_score = 5   # сильный перекос лонгистов
-    elif funding > 0.0001:     fund_score = 4
-    elif funding > 0.00005:    fund_score = 3
-    elif funding > 0:          fund_score = 2
-    else:                      fund_score = 1   # neutral/negative — less attractive
-
-    # ── Волатильность (вес ×1, макс 5) — широкая BB = хорошо для шорта ──
-    w = bb['width']
-    if w > 15:         vola_score = 5   # экстремальная вола — хороший разворот
-    elif w > 10:       vola_score = 4
-    elif w > 6:        vola_score = 3
-    elif w > 3:        vola_score = 2
-    else:              vola_score = 1
-
-    # ── Качество разворота (вес ×1, макс 5) ──
-    quality = ((100 - bb['pos']) / 100) * bb['width']
-    if quality <= 0.5:       qscore = 5
-    elif quality <= 1.5:     qscore = 4
-    elif quality <= 3.0:     qscore = 3
-    elif quality <= 5.0:     qscore = 2
-    else:                    qscore = 1
-
-    # ── RSI (вес ×1, макс 5) — перекуплено = хорошо для шорта ──
-    rsi_val = calc_rsi(candles)
-    if rsi_val is not None:
-        if rsi_val > 75:       rsi_score = 5
-        elif rsi_val > 70:     rsi_score = 4
-        elif rsi_val > 60:     rsi_score = 3
-        elif rsi_val > 50:     rsi_score = 2
-        else:                  rsi_score = 1
-    else:
-        rsi_score = 1
-
-    # ── Финальный Score ──
-    raw = (fundamental * 1) + (bb_score * 3) + (vol_score * 2) + \
-          (up_score * 2) + (wm_score * 1) + (fund_score * 1) + \
-          (vola_score * 1) + (qscore * 1) + (rsi_score * 1)
-    score = round(raw / 12.0, 1)
-
-    # ── Бонус: все TF перегреты ──
-    if bb_w and bb_m:
-        if bb['pos'] > 85 and bb_w['pos'] > 50 and bb_m['pos'] > 50:
-            score += 0.4
-        elif bb['pos'] > 75 and bb_w['pos'] > 50 and bb_m['pos'] > 50:
-            score += 0.3
-
-    # ── RSI-бонус: перекуплено + высокий BB = конфлюенс ──
-    if rsi_val is not None and rsi_val > 70 and bb['pos'] > 85:
-        score += 0.3
+    # ── Скоринг: формулы в signal_scoring (единый источник для RPC /scan).
+    # wm_strict=True: W/M всегда добираются через REST — отсутствие TF = 1,
+    # как до v5.1 (golden-тест зафиксирован поведение). ──
+    result = signal_scoring.score_short({
+        'symbol': symbol, 'tier': tier,
+        'bb_pos': bb['pos'], 'bb_width': bb['width'],
+        'streak_days': up, 'turnover': turnover, 'funding': funding,
+        'w_pos': bb_w['pos'] if bb_w else None,
+        'm_pos': bb_m['pos'] if bb_m else None,
+        'rsi': rsi_val, 'wm_strict': True,
+    })
+    if not result:
+        return None
+    score = result['score']
 
     return {
         'symbol': symbol,
@@ -477,7 +329,7 @@ ONE_WAY_X10 = {'XRPUSDT', 'ONDOUSDT', 'WLFIUSDT', 'ENJUSDT', 'ESPORTSUSDT',
                'AVAXUSDT', 'APTUSDT', 'SUIUSDT'}
 
 # Символы в перманентном бане (убыточные, не торгуются НИКОГДА)
-BANNED_SYMBOLS = {'BLESSUSDT'}
+BANNED_SYMBOLS = signal_scoring.BANNED_SYMBOLS
 
 
 def score_scalp(symbol: str, ticker: dict, interval: str = '5') -> dict | None:
@@ -715,7 +567,7 @@ def scan(limit: int = 5, mode: str = 'long', interval: str = 'D',
 
 if __name__ == '__main__':
     import argparse
-    p = argparse.ArgumentParser(description='GridSignal Scanner v4.1')
+    p = argparse.ArgumentParser(description='GridSignal Scanner v5.1')
     p.add_argument('--mode', default='long', choices=['long', 'short', 'scalp', 'mean_revert', 'funding'])
     p.add_argument('--tf', default='D', help='D/5/3/15/60/W/M')
     p.add_argument('--green', action='store_true', help='Green zone only')

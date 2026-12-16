@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """
-GridSignal Bot v4.0 — Telegram-бот сигналов Bollinger Grid.
+GridSignal Bot v5.1 — Telegram-бот сигналов Bollinger Grid.
 Фичи: /scan, /scan short, /rules, /help, /stats, /setrisk, /history, /subscribe, /alert, /chart
+v5.1: гейт-вердикт (GO/NO-GO) у каждого сигнала, режим рынка в шапке /scan,
+      полный 9-метричный скоринг через RPC (единый источник — signal_scoring)
 v4.0: SHORT-сигналы, Multi-TF (D/5/3/W/M), RSI(14), батчевый check_outcomes, /lang en/ru
 
 Бесплатная версия: до 2 /scan в сутки на пользователя.
@@ -71,7 +73,7 @@ def _load_rpc_token():
         print(f"[GridSignal] ❌ RPC token load FAILED: {e} — scans will use CLI fallback (slow, may break)")
 
 
-BOT_VERSION = "5.0"
+BOT_VERSION = "5.1"
 
 # Pro subscription
 PRO_PRICE_STARS = 300  # ~400 ₽
@@ -408,7 +410,8 @@ def save_signals(signals: list, user_id: int = None, timeframe: str = 'D', mode:
 
 
 async def get_cached_scan(interval: str = 'D', user_id: int = None, symbol: str = None,
-                     green_only: bool = False, mode: str = 'long') -> list:
+                     green_only: bool = False, mode: str = 'long',
+                     capital: float = 0) -> list:
     """Получить сигналы через RPC /scan (WS-кеш, без CLI)."""
     global _cache
     cache_key = f'data_{interval}_{mode}_{symbol or "all"}'
@@ -426,6 +429,8 @@ async def get_cached_scan(interval: str = 'D', user_id: int = None, symbol: str 
             payload = {"mode": mode, "interval": interval, "limit": 5}
             if symbol:
                 payload["symbols"] = [symbol]   # RPC /scan: скан конкретного тикера
+            if capital and capital > 0:
+                payload["capital"] = float(capital)   # гейт: депозит юзера (v5.1)
             body = json.dumps(payload).encode()
             req = urllib.request.Request(
                 RPC_URL, data=body,
@@ -580,7 +585,7 @@ T = {
         'lang_set': '🇷🇺 Язык: **Русский**',
         'start': (
             f"🚀 **GridSignal Bot v{BOT_VERSION}**\n\n"
-            f"Сигналы по Bollinger Grid: полосы Боллинджера + 8-метричный скоринг + RSI.\n\n"
+            f"Сигналы по Bollinger Grid: полосы Боллинджера + 9-метричный скоринг + RSI + гейт-вердикт.\n\n"
             f"📊 `/scan` — топ-5 LONG-сигналов\n"
             f"🔴 `/scan short` — топ-5 SHORT-сигналов\n"
             f"⚡ `/scan scalp` — BB Scalping x10\n"
@@ -651,7 +656,7 @@ T = {
         'lang_set': '🇬🇧 Language: **English**',
         'start': (
             f"🚀 **GridSignal Bot v{BOT_VERSION}**\n\n"
-            "Bollinger Grid signals: Bollinger Bands + 8-metric scoring + RSI.\n\n"
+            "Bollinger Grid signals: Bollinger Bands + 9-metric scoring + RSI + gate verdict.\n\n"
             "📊 `/scan` — top-5 LONG signals\n"
             "🔴 `/scan short` — top-5 SHORT signals\n"
             "📈 `/chart BTCUSDT` — BB chart\n"
@@ -737,6 +742,35 @@ def fmt_vol(v: float) -> str:
     return f"${v/1e3:.0f}K"
 
 
+def _format_gate_line(s: dict) -> str:
+    """🚦 Строка гейт-вердикта (v5.1). Пустая, если RPC не отдал gate."""
+    g = s.get('gate')
+    if not isinstance(g, dict):
+        return ""
+    verdict = g.get('verdict', '?')
+    emoji = {'GO': '🟢', 'GO SMALLER': '🟡', 'NO-GO': '🔴'}.get(verdict, '⚪')
+    reasons = g.get('reasons') or []
+    line = f"{emoji} Гейт: **{verdict}**"
+    if reasons:
+        line += f" · {str(reasons[0])[:70]}"
+    return line
+
+
+def get_regime_line() -> str:
+    """Режим рынка из кеш-файла монитора (тот же хост). Пустая строка — нет файла."""
+    try:
+        path = os.path.expanduser('~/.local/share/bybit-ws/regime.json')
+        with open(path) as f:
+            data = json.load(f)
+        regime = data.get('regime', 'UNKNOWN')
+        if regime == 'UNKNOWN':
+            return ""
+        conf = data.get('confidence', 0)
+        return f" · Режим: {regime} ({conf}%)"
+    except Exception:
+        return ""
+
+
 def format_signal_short(s: dict) -> str:
     """Короткий формат для inline / daily digest (LONG)."""
     entry = s['lower_bb'] * 0.97
@@ -780,6 +814,9 @@ def format_signal_long_full(s: dict, n: int, deposit: float = 0) -> str:
         f"TP: `${tp1:.4f}` / `${tp2:.4f}`  SL: `${sl:.4f}`",
         f"BB {s['bb_pos']}% · {s['down_days']}д↓ · {fmt_vol(s['turnover'])}{rsi_str}",
     ]
+    gate_line = _format_gate_line(s)
+    if gate_line:
+        lines.append(gate_line)
 
     if deposit > 0:
         margin = round(deposit * 0.02, 1)
@@ -856,6 +893,9 @@ def format_signal_short_full(s: dict, n: int, deposit: float = 0) -> str:
         f"TP: `${tp1:.4f}` / `${tp2:.4f}`  SL: `${sl:.4f}` (+{sl_pct*100:.0f}%)",
         f"BB {s['bb_pos']}% · {up_days}д↑ · {fmt_vol(s['turnover'])}{rsi_str}",
     ]
+    gate_line = _format_gate_line(s)
+    if gate_line:
+        lines.append(gate_line)
 
     if deposit > 0:
         margin = round(deposit * 0.02, 1)
@@ -902,7 +942,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Обработчик /help: присылает статичный текст справки v4.1 на языке пользователя.
+    """Обработчик /help: присылает статичный текст справки v5.1 на языке пользователя.
     До ответа открывает users.db, пишет событие help через log_event (commit внутри)
     и закрывает соединение. Текст — две зашитые ветки en/ru: Bollinger Grid, скоринг из девяти
     метрик, таймфреймы, зоны score, риск плеча x10 и дисклеймер.
@@ -915,7 +955,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if lang == 'en':
         text = (
-            "📖 **Help v4.1**\n\n"
+            "📖 **Help v5.1**\n\n"
             "**Strategy:** Bollinger Grid (LONG + SHORT)\n"
             "• LONG: limit order at −3% below Lower BB\n"
             "• SHORT: limit order at +2% above market (waiting for bounce)\n"
@@ -932,6 +972,9 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "• Volatility\n"
             "• Bounce quality\n"
             "• RSI(14)\n\n"
+            "**Gate (v5.1):**\n"
+            "• 🟢 GO / 🟡 GO SMALLER / 🔴 NO-GO per signal\n"
+            "• Pre-trade gate: R:R, ATR stop, daily PnL, kill switch\n\n"
             "**Timeframes:**\n"
             "• `/chart SYM` — daily (default)\n"
             "• `/chart SYM 5` — 5-min\n"
@@ -950,7 +993,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
     else:
         text = (
-            "📖 **Справка v4.1**\n\n"
+            "📖 **Справка v5.1**\n\n"
             "**Стратегия:** Bollinger Grid (LONG + SHORT)\n"
             "• LONG: лимитный ордер на −3% ниже Lower BB\n"
             "• SHORT: лимитный ордер на +2% выше рынка (ждём отскока)\n"
@@ -967,6 +1010,9 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "• Волатильность\n"
             "• Качество отскока\n"
             "• RSI(14)\n\n"
+            "**Гейт (v5.1):**\n"
+            "• 🟢 GO / 🟡 GO SMALLER / 🔴 NO-GO у каждого сигнала\n"
+            "• Pre-trade gate: R:R, стоп vs ATR, дневной PnL, kill switch\n\n"
             "**Таймфреймы:**\n"
             "• `/chart SYM` — дневной (по умолч.)\n"
             "• `/chart SYM 5` — 5-минутный\n"
@@ -1122,7 +1168,9 @@ async def cmd_scan(update: Update, context: ContextTypes.DEFAULT_TYPE):
         mode_names = {'scalp': 'SCALP x10', 'mean_revert': 'MEAN REVERT x10', 'funding': 'FUNDING x10'}
         scanning_text = scanning_text.replace('сканирую', f'сканирую {mode_names[mode]}').replace('Scanning', f'Scanning {mode_names[mode]}')
     status_msg = await update.message.reply_text(f"{scanning_text} ({tf_label})...")
-    signals = await get_cached_scan(interval, user_id, symbol=single_symbol, green_only=green_only, mode=mode)
+    signals = await get_cached_scan(interval, user_id, symbol=single_symbol,
+                                    green_only=green_only, mode=mode,
+                                    capital=user.get('deposit', 0))
     if not signals:
         await status_msg.edit_text(t('scan_fail', lang))
         conn.close()
@@ -1131,7 +1179,7 @@ async def cmd_scan(update: Update, context: ContextTypes.DEFAULT_TYPE):
     now = datetime.now().strftime('%d.%m %H:%M')
     header_key = 'scan_header_short' if mode == 'short' else 'scan_header'
     scan_header = t(header_key, lang) if header_key in T.get(lang, {}) else t('scan_header', lang)
-    lines = [f"{scan_header} · {now} · {tf_label}\n"]
+    lines = [f"{scan_header} · {now} · {tf_label}{get_regime_line()}\n"]
     dep = user.get('deposit', 0)
     for i, s in enumerate(signals, 1):
         lines.append(format_signal_full(s, i, dep))
