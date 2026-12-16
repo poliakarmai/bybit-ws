@@ -19,6 +19,20 @@ SL_ERROR_BACKOFF = 15  # быстрый ретрай, если API не прин
 # Безубыток — каждые 4 цикла (~2 мин), но не чаще throttling'а
 SL_BREAKEVEN_CYCLES = 4
 
+# Доля 1/leverage, которую держим до ликвидации. На 25x → 3.2% от входа,
+# на 75x → 1.07%. Стоп за этой границей физически не срабатывает: срабатывает
+# ликвидация (пруф 30.10: 4 LIQ-сделки LTC/DOT 75x, MNT/NEAR 25x — −$138.7).
+LIQ_SAFETY = 0.8
+
+
+def _liq_edge(entry: float, leverage: float, is_long: bool) -> float | None:
+    """Цена, ближе к которой стоп ставить нельзя (остаётся 20% до ликвидации)."""
+    lev = float(leverage or 0)
+    if lev <= 0 or entry <= 0:
+        return None
+    gap = LIQ_SAFETY / lev
+    return entry * (1 - gap) if is_long else entry * (1 + gap)
+
 def _throttled(sym: str) -> bool:
     """True если обновление SL разрешено. Слот НЕ занимает — см. _mark()."""
     return time.time() >= _next_sl_update.get(sym, 0)
@@ -80,13 +94,24 @@ def manage_sl(positions: dict, cycle: int = 0) -> list[str]:
         # (RVNUSDT 27.10): безубыток round(entry*0.99, 4) при entry 0.0014 дал
         # 0.0014 — выше mark 0.001364, 70 отказов, позиция висела без стопа.
         # Если расчётный стоп невалиден — считаем заново от mark с зазором 3%
-        # (не вплотную к mark: стоп в 0.1% выбьет шумом).
+        # (не вплотную к mark: стоп в 0.1% выбьет шумом). Но за зону ликвидации
+        # не уходим: на 25x ликвидация ≈ −3.5% от входа, а mark*0.97 в минусовой
+        # позиции давал −7.8% (пруф 16.12: LONG −3.3% @25x → SL 93.80 при liq 96.80;
+        # 4 LIQ-сделки 30.10 LTC/DOT 75x — −$138.7). Кламп тот же, что в
+        # _calc_default_sl: 0.8/lev от входа.
         if (is_long and sl_target >= mark) or (not is_long and sl_target <= mark):
-            sl_target = mark * 0.97 if is_long else mark * 1.03
-            sl_desc = f'{sl_desc} → от mark 3% (расчётный был за рынком)'.strip()
+            fallback = mark * 0.97 if is_long else mark * 1.03
+            edge = _liq_edge(entry, leverage, is_long)
+            if edge is not None:
+                fallback = max(fallback, edge) if is_long else min(fallback, edge)
+                sl_desc = f'{sl_desc} → от mark 3%, клип до ликвидации ({leverage}x)'.strip()
+            else:
+                sl_desc = f'{sl_desc} → от mark 3% (расчётный был за рынком)'.strip()
+            sl_target = fallback
         sl_target = round_price_safe(sym, sl_target, is_long)
         if (is_long and sl_target >= mark) or (not is_long and sl_target <= mark):
-            alerts.append(f'⚠️ SL {sym} пропущен: {sl_target} по неверную сторону mark {mark}')
+            alerts.append(f'⚠️ SL {sym} пропущен: {sl_target} по неверную сторону mark {mark} '
+                          f'(зона ликвидации {leverage}x уже пройдена)')
             _mark(sym, SL_ERROR_BACKOFF)
             continue
 
@@ -266,7 +291,7 @@ def _calc_default_sl(sym: str, p: dict, is_long: bool, mark: float, entry: float
     # стоп за цену ликвидации (пруф 10.11: BTC 74 385 → SL 66 960, liq 71 669).
     lev = float(leverage or 0)
     if lev > 0:
-        hi = min(hi, 0.8 / lev)
+        hi = min(hi, LIQ_SAFETY / lev)
         lo = min(lo, hi)
     if atr > 0 and entry > 0:
         dist = max(lo, min(hi, mult * atr / entry))
@@ -277,7 +302,7 @@ def _calc_default_sl(sym: str, p: dict, is_long: bool, mark: float, entry: float
         return target, f'ATR SL {dist*100:.1f}%'
 
     # fallback: −10%, но не дальше ликвидации
-    dist = min(0.10, 0.8 / lev) if lev > 0 else 0.10
+    dist = min(0.10, LIQ_SAFETY / lev) if lev > 0 else 0.10
     if is_long:
         target = round(entry * (1 - dist), 4)
     else:

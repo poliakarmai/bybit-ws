@@ -97,3 +97,71 @@ def test_note_entry_ignores_empty_symbol(m):
     positions = {}
     m._note_entry(positions, None, 'Buy')
     assert positions == {}
+
+
+# ── стоп не уходит за зону ликвидации ───────────────────────
+#
+# Регрессия 16.12: ветка «расчётный SL за рынком → mark×0.97» перебивала кламп
+# по ликвидации из _calc_default_sl. На 25x ликвидация ≈ −3.5% от входа, а
+# ветка ставила −7.8%: стоп физически не срабатывал, срабатывала ликвидация
+# (пруф 30.10: 4 LIQ-сделки LTC/DOT 75x, MNT/NEAR 25x — −$138.7).
+
+@pytest.fixture()
+def sl_calls(usl, monkeypatch):
+    """Перехват отправки SL: возвращает список выставленных цен."""
+    calls = []
+
+    def fake_place(sym, idx, side, qty, price):
+        calls.append(price)
+        return True
+
+    monkeypatch.setattr(usl, 'place_stop_loss', fake_place)
+    monkeypatch.setattr(usl, 'round_price_safe', lambda sym, price, is_long: price)
+    monkeypatch.setattr(usl, '_next_sl_update', {})
+    return calls
+
+
+def _manage(usl, **pos):
+    base = {'entry': 100.0, 'mark': 100.0, 'side': 'Buy', 'positionIdx': 0,
+            'stopLoss': None, 'size': 1.0, 'leverage': 10}
+    base.update(pos)
+    return usl.manage_sl({'XUSDT': base}, 0)
+
+
+def test_liq_edge_none_without_leverage(usl):
+    assert usl._liq_edge(100.0, 0, True) is None
+    assert usl._liq_edge(100.0, 25, True) == pytest.approx(96.8)
+    assert usl._liq_edge(100.0, 25, False) == pytest.approx(103.2)
+
+
+def test_fallback_sl_never_beyond_liq_edge_long(usl, sl_calls):
+    """LONG −3.3% @25x без SL: стоп за ликвидацией не ставим вовсе, шлём алерт."""
+    alerts = _manage(usl, mark=96.7, leverage=25)
+    assert sl_calls == [], f'стоп за ликвидацией всё же выставлен: {sl_calls}'
+    assert any('ликвидации' in a for a in alerts), alerts
+
+
+def test_fallback_sl_never_beyond_liq_edge_short(usl, sl_calls):
+    """SHORT +3.3% @25x без SL: симметрично, стоп не за ликвидацию."""
+    alerts = _manage(usl, side='Sell', mark=103.3, leverage=25)
+    assert sl_calls == [], f'стоп за ликвидацией всё же выставлен: {sl_calls}'
+    assert any('ликвидации' in a for a in alerts), alerts
+
+
+def test_fallback_sl_clipped_but_placed_when_possible(usl, sl_calls):
+    """LONG −4.8% @10x: ликвидация далеко, стоп встаёт и не уходит за её зону."""
+    _manage(usl, mark=95.2, leverage=10)
+    assert len(sl_calls) == 1, sl_calls
+    assert sl_calls[0] >= 92.0 - 1e-9, f'стоп {sl_calls[0]} за зоной ликвидации 92.0'
+
+
+def test_trailing_still_moves_in_profit_only(usl, sl_calls):
+    """Трейл в плюсе не задет правкой: LONG +3.5% → SL под mark, не откат."""
+    _manage(usl, mark=103.5, stopLoss=98.0, leverage=25)
+    assert sl_calls == [pytest.approx(102.465)], sl_calls
+
+
+def test_existing_sl_not_loosened_in_loss(usl, sl_calls):
+    """Правило 3: в минусе стоп не двигаем и не расширяем."""
+    _manage(usl, mark=95.0, stopLoss=97.0, leverage=10)
+    assert sl_calls == [], f'стоп сдвинули в минусе: {sl_calls}'
