@@ -138,6 +138,12 @@ def add_alert(level, msg):
     ts = datetime.now(UTC).strftime('%H:%M:%S')
     entry = f'[{ts}] [{level}] {msg}'
     ALERTS.append(entry)
+    # ALERTS_LOG растёт отдельно от events.log: без явной ротации здесь он
+    # не ротируется никогда (24 МБ при лимите 50 и путь в никуда).
+    try:
+        _rotate_if_needed(ALERTS_LOG)
+    except Exception as e:
+        print(f'⚠️ alerts rotation error: {e}', file=__import__('sys').stderr, flush=True)
     with open(ALERTS_LOG, 'a') as f:
         f.write(f'[{datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")}] {entry}\n')
     log_event(f'⚠️ {level}: {msg}')
