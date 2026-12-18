@@ -70,6 +70,11 @@ SYSTEM_PROMPT = """Ты аудитор торгового монитора bybit
 1. Никаких торговых рекомендаций: не советуй входы, выходы, плечо, размер позиции.
 2. Не выдумывай чисел. Каждое утверждение подкрепляй полем снимка.
 3. Мало данных для вывода — verdict="watch", suspected=["мало данных"].
+4. Нет входов при `filtered_entries.n > 0` — это НЕ простой бота: смотри `top_reasons`,
+   назови, какие фильтры отсёкли кандидатов и сколько. `filtered_entries: null` значит
+   «данных нет», а не «блокировок не было».
+5. `positions: 0` при `trades_summary.n = 0` — за окно просто не было сделок; не делай
+   выводов о торговле по пустому окну.
 Ответ — строго JSON без markdown и без пояснений:
 {"verdict":"ok|watch|drift","summary":"<=300 символов","evidence":["<поле>: <значение>"],"suspected":["..."]}
 verdict: ok — картина штатная; watch — подозрительно, нужен человек; drift — ушли от цели."""
@@ -253,6 +258,61 @@ def summarize_trades(trades: list[dict]) -> dict:
     }
 
 
+def counterfactual_summary(db_path: str, since=None, top_reasons: int = 3) -> dict | None:
+    """Агрегат по отфильтрованным кандидатам (`counterfactual_entries`).
+
+    Зачем: когда входов нет, модель видит `positions: 0` / `signals: 0` и пишет
+    «бот простаивает», хотя причина — фильтры (imbalance, volume, MTF). Таблица
+    копит ровно тех кандидатов, которых отсекли, поэтому по ней видно, ЧТО
+    режет входы и сколько.
+
+    Возвращает `None`, если таблицы нет (старая БД): пустой агрегат читался бы
+    как «блокировок не было», а это ложь в другую сторону.
+
+    Args:
+        db_path: путь к state.db (открывается строго read-only).
+        since: aware `datetime` или epoch — окно по `ts`.
+        top_reasons: сколько самых частых причин вернуть.
+    """
+    path = Path(db_path)
+    if not path.exists():
+        return None
+    since_ts = since.timestamp() if isinstance(since, datetime) else since
+    sql = ("SELECT side, issues FROM counterfactual_entries"
+           " WHERE ts IS NOT NULL")
+    params: list = []
+    if since_ts is not None:
+        sql += " AND ts >= ?"
+        params.append(since_ts)
+    con = None
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+        con.execute("PRAGMA busy_timeout=5000")
+        rows = con.execute(sql, params).fetchall()
+    except sqlite3.Error:
+        # Нет таблицы — признак «данных нет», а не «блокировок нет».
+        return None
+    finally:
+        if con is not None:
+            con.close()
+
+    by_side: dict = {"Buy": 0, "Sell": 0}
+    reasons: Counter = Counter()
+    for side, issues in rows:
+        # В таблице встречается и 'Buy', и 'BUY' — регистр не должен терять строки.
+        key = "Sell" if str(side).strip().lower() == "sell" else "Buy"
+        by_side[key] += 1
+        # Причина без цифр: иначе каждая цена даёт свой ключ.
+        reasons[normalize_reason(issues or "")] += 1
+
+    return {
+        "n": len(rows),
+        "by_side": by_side,
+        "top_reasons": [{"reason": r, "count": c}
+                        for r, c in reasons.most_common(top_reasons)],
+    }
+
+
 def build_snapshot(rpc_get, db_path=None, log_path=None, now=None,
                    since_hours: int = DEFAULT_SINCE_HOURS) -> dict:
     """Снимок состояния: STABLE (в хеш) + CONTEXT (только в промпт)."""
@@ -317,6 +377,9 @@ def build_snapshot(rpc_get, db_path=None, log_path=None, now=None,
         "trades_summary": summarize_trades(recent),
         "equity": equity_raw,
         "block_counts": top_blocks,
+        # Почему нет входов: агрегат по отсечённым фильтрами кандидатам.
+        # Только контекст — в STABLE он бы менялся каждый час и звал модель.
+        "filtered_entries": counterfactual_summary(db_path, since=since),
     }
     return {"stable": stable, "context": context}
 
