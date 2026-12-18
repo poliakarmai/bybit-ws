@@ -178,21 +178,31 @@ def scan_blocks(lines: list[str], since: datetime) -> Counter:
     return reasons
 
 
-def recent_trades(db_path: str, limit: int = 5) -> list[dict]:
-    """Последние закрытые сделки (SQLite строго read-only)."""
+def recent_trades(db_path: str, limit: int = 5, since=None) -> list[dict]:
+    """Последние закрытые сделки окна (SQLite строго read-only).
+
+    `since` — aware `datetime` или epoch-секунды: при переданном `since` в выборку
+    попадают только сделки с `closed_at >= since` (колонка — epoch-секунды).
+    `since=None` — без фильтра по возрасту. Свежих сделок нет — пустой список.
+    """
     path = Path(db_path)
     if not path.exists():
         raise SnapshotError(f"db not found: {path}")
+    since_ts = since.timestamp() if isinstance(since, datetime) else since
+    sql = ("SELECT closed_at, side, pnl, exit_reason FROM trade_history"
+           " WHERE closed_at IS NOT NULL")
+    params: list = []
+    if since_ts is not None:
+        sql += " AND closed_at >= ?"
+        params.append(since_ts)
+    sql += " ORDER BY closed_at DESC LIMIT ?"
+    params.append(limit)
     uri = f"file:{path}?mode=ro"
     con = None
     try:
         con = sqlite3.connect(uri, uri=True, timeout=5.0)
         con.execute("PRAGMA busy_timeout=5000")
-        rows = con.execute(
-            "SELECT closed_at, side, pnl, exit_reason FROM trade_history"
-            " WHERE closed_at IS NOT NULL ORDER BY closed_at DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+        rows = con.execute(sql, params).fetchall()
     except sqlite3.Error as e:
         raise SnapshotError(f"db read failed: {type(e).__name__}: {e}") from e
     finally:
@@ -213,6 +223,34 @@ def recent_trades(db_path: str, limit: int = 5) -> list[dict]:
             "exit_reason": exit_reason,
         })
     return out
+
+
+def summarize_trades(trades: list[dict]) -> dict:
+    """Агрегат по отобранным сделкам: трейлинг-стоп отдельно от убыточного SL.
+
+    `sl_negative` — `exit_reason == 'SL'` и `pnl < 0`; `sl_positive` — `exit_reason == 'SL'`
+    и `pnl > 0` (трейлинг-стоп); `pnl_sum` — сумма `pnl` по всем сделкам, 2 знака.
+    Пустой вход — все нули.
+    """
+    sl_negative = 0
+    sl_positive = 0
+    pnl_sum = 0.0
+    for trade in trades:
+        pnl = trade.get("pnl")
+        if pnl is not None:
+            pnl_sum += float(pnl)
+        if trade.get("exit_reason") != "SL" or pnl is None:
+            continue
+        if pnl < 0:
+            sl_negative += 1
+        elif pnl > 0:
+            sl_positive += 1
+    return {
+        "n": len(trades),
+        "sl_negative": sl_negative,
+        "sl_positive": sl_positive,
+        "pnl_sum": round(pnl_sum, 2),
+    }
 
 
 def build_snapshot(rpc_get, db_path=None, log_path=None, now=None,
@@ -270,10 +308,13 @@ def build_snapshot(rpc_get, db_path=None, log_path=None, now=None,
         "equity_bucket": equity_bucket(equity_raw),
         "risk": risk_fingerprint(cfg),
     }
+    recent = recent_trades(db_path, since=since.timestamp())
     context = {
         "cycle_age_sec": cycle_age,
         "signals": n_signals,
-        "recent_trades": recent_trades(db_path),
+        "recent_trades": recent,
+        "trades_window_hours": since_hours,
+        "trades_summary": summarize_trades(recent),
         "equity": equity_raw,
         "block_counts": top_blocks,
     }
