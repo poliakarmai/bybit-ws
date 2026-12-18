@@ -84,6 +84,14 @@ def scan(monkeypatch, tmp_path):
     import bybit_ws.volatility_filter as volatility_filter
     from bybit_ws.journal import self_learn
 
+    # БД — во временном каталоге: auto_entry.py импортирует `db` внутри функции
+    # (`from bybit_ws.state_db import db as sync_db`), поэтому подмена атрибута
+    # модуля перекрывает боевой синглтон. Без подмены полный успешный путь входа
+    # (place_order — заглушка) писал «фантомные открытые позиции» в боевую
+    # state.db мимо tmp_path: +7 строк на прогон файла.
+    from bybit_ws import state_db
+    monkeypatch.setattr(state_db, 'db', state_db.StateDB(str(tmp_path / 'state.db')))
+
     logs = []
     orders = []
     state = {'capital': 500.0}
