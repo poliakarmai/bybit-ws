@@ -10,6 +10,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 from datetime import UTC, datetime
 
@@ -18,6 +19,7 @@ from .constants import (
     ALERT_DEDUP_TTL,
     ALERTS,
     ALERTS_LOG,
+    DATA_DIR,
     EVENTS_LOG,
     HERMES_BIN,
     safe_run,
@@ -34,10 +36,36 @@ CATEGORY_COOLDOWN = {
     "CONFLUENCE": 1800,  # 30 мин — сильный конфлюенс 3/3 (Фаза 4.3.4)
 }
 
+# ── Дайджест CONFLUENCE ──────────────────────────────────────────────────────
+# CONFLUENCE 3/3 приходит пачкой на весь топ-лист (8–10 символов × N циклов),
+# а кулдаун 30 мин работает ПО СИМВОЛУ, поэтому один вечер давал ~70 сообщений/час.
+# Теперь события копятся здесь и уходят одним сообщением раз в интервал.
+# IN_MEMORY-буфер не годится: рестарт теряет накопленное — пишем в файл.
+CONFLUENCE_DIGEST_FILE = os.path.join(DATA_DIR, 'confluence_pending.json')
+CONFLUENCE_DIGEST_INTERVAL = int(os.environ.get('CONFLUENCE_DIGEST_INTERVAL', '3600'))
+_confluence_lock = threading.Lock()
+
 
 def _extract_symbol(msg):
-    """Извлечь символ из сообщения (напр. 'SOLUSDT', 'BTCUSDT')."""
+    """Извлечь символ из сообщения (напр. 'SOLUSDT', 'BTCUSDT').
+
+    Нижняя граница намеренно 4: этот экстрактор кормит категорийный кулдаун
+    денежных уровней (STOP/TP/ENTRY), и ослабление до 2 включило бы подавление
+    повторного стоп-алерта по BTC/ETH/SOL в течение 10 минут. Пропущенный
+    трёхбуквенный символ = лишний алерт (fail-open, безопасно); подавленный
+    повторный стоп = потеря сигнала. Для дайджеста есть `_extract_symbol_any`.
+    """
     m = re.search(r'\b([A-Z0-9]{4,12}USDT)\b', msg)
+    return m.group(1) if m else None
+
+
+def _extract_symbol_any(msg):
+    """Символ любой длины базы — только для сборки дайджеста CONFLUENCE.
+
+    Дайджест ничего не подавляет (он и есть анти-спам), поэтому трёхбуквенные
+    BTC/ETH/SOL здесь нужны: с `_extract_symbol` они бы просто выпали из сводки.
+    """
+    m = re.search(r'\b([A-Z0-9]{2,12}USDT)\b', msg)
     return m.group(1) if m else None
 
 
@@ -109,6 +137,112 @@ def _rotate_if_needed(log_path: str):
     open(log_path, 'w').close()
 
 
+def _confluence_digest_state():
+    """Прочитать состояние дайджеста: {'pending': [...], 'last_sent': epoch}."""
+    try:
+        with open(CONFLUENCE_DIGEST_FILE) as f:
+            state = json.load(f)
+        if not isinstance(state, dict):
+            raise ValueError('not a dict')
+    except (FileNotFoundError, json.JSONDecodeError, ValueError):
+        state = {}
+    state.setdefault('pending', [])
+    state.setdefault('last_sent', 0.0)
+    return state
+
+
+def _confluence_digest_write(state):
+    safe_json_write(str(CONFLUENCE_DIGEST_FILE), state)
+
+
+def queue_confluence(msg):
+    """Положить событие CONFLUENCE в буфер дайджеста (без отправки).
+
+    Зачем: конфлюенс 3/3 сыплется пачкой на весь топ-лист, а кулдаун
+    в `CATEGORY_COOLDOWN` работает по символу — в чат уходило до 70 сообщений
+    в час. Буфер на диске, а не в памяти: рестарт не должен съедать накопленное.
+    """
+    with _confluence_lock:
+        state = _confluence_digest_state()
+        state['pending'].append({'ts': time.time(), 'msg': str(msg)})
+        _confluence_digest_write(state)
+
+
+def _confluence_digest_text(pending):
+    """Собрать одно сообщение из накопленных событий (агрегация по символу)."""
+    rows = {}
+    for item in pending:
+        msg = item.get('msg', '')
+        sym = _extract_symbol_any(msg)
+        if not sym:
+            continue
+        direction = 'SHORT' if ' SHORT' in msg else 'LONG'
+        m = re.search(r'score=(\d+)/(\d+)', msg)
+        score, max_score = (int(m.group(1)), int(m.group(2))) if m else (None, None)
+        key = (sym, direction)
+        row = rows.setdefault(key, {'n': 0, 'score': None, 'max': max_score})
+        row['n'] += 1
+        if score is not None and (row['score'] is None or score > row['score']):
+            row['score'] = score
+            row['max'] = max_score
+
+    if not rows:
+        return None
+
+    ordered = sorted(rows.items(), key=lambda kv: (-(kv[1]['score'] or 0), -kv[1]['n']))
+    lines = []
+    for (sym, direction), row in ordered[:12]:
+        score_txt = f"{row['score']}/{row['max']}" if row['score'] is not None else '—'
+        times = f' ×{row["n"]}' if row['n'] > 1 else ''
+        lines.append(f'{sym} {direction} · {score_txt}{times}')
+    more = len(ordered) - 12
+    if more > 0:
+        lines.append(f'… и ещё {more}')
+
+    period_h = CONFLUENCE_DIGEST_INTERVAL / 3600
+    head = f'🔥 STRONG CONFLUENCE D+W+M — дайджест за {period_h:g}ч'
+    tail = '_события копятся и уходят одним сообщением; порог 3/3 по D+W+M_'
+    return '\n'.join([head, *lines, tail])
+
+
+def flush_confluence_digest(force=False):
+    """Отправить накопленный дайджест, если истёк интервал.
+
+    Возвращает отправленный текст или None. Пустой буфер → None без отправки.
+    `force=True` — не ждать интервала (ручная проверка/тест).
+    Пишет напрямую в `send_push`/`send_telegram_alert`, а НЕ через `add_alert`:
+    иначе событие снова попадёт в буфер и дайджест будет сам себя кормить.
+    """
+    with _confluence_lock:
+        state = _confluence_digest_state()
+        pending = state.get('pending') or []
+        if not pending:
+            return None
+        if not force and (time.time() - float(state.get('last_sent') or 0)) < CONFLUENCE_DIGEST_INTERVAL:
+            return None
+        text = _confluence_digest_text(pending)
+        # Буфер чистим ДО отправки: сбой сети не должен превращать дайджест
+        # в вечно растущую очередь, которую потом не отправить одним сообщением.
+        state['pending'] = []
+        state['last_sent'] = time.time()
+        _confluence_digest_write(state)
+
+    if not text:
+        return None
+
+    ALERTS.append(f'[{datetime.now(UTC).strftime("%H:%M:%S")}] [CONFLUENCE] {text}')
+    with open(ALERTS_LOG, 'a') as f:
+        f.write(f'[{datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")}] '
+                f'[{datetime.now(UTC).strftime("%H:%M:%S")}] [CONFLUENCE] {text}\n')
+    log_event(f'📬 CONFLUENCE дайджест: {len(pending)} событий')
+    try:
+        from .push_notifier import send_push
+        send_push(text, level='CONFLUENCE')
+    except ImportError:
+        send_telegram_alert(f'🔥 {text}', level='CONFLUENCE')
+    return text
+
+
 def add_alert(level, msg):
     """Публикует алерт: в память, в лог-файл и — для важных уровней — в пуш.
 
@@ -147,7 +281,14 @@ def add_alert(level, msg):
     with open(ALERTS_LOG, 'a') as f:
         f.write(f'[{datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")}] {entry}\n')
     log_event(f'⚠️ {level}: {msg}')
-    if level in ('STOP', 'TP', 'ENTRY', 'CONFLUENCE'):
+    if level == 'CONFLUENCE':
+        # Не отправляем сразу: событие идёт в дайджест (см. flush_confluence_digest).
+        try:
+            queue_confluence(msg)
+        except Exception as e:
+            log_event(f'⚠️ confluence queue error: {e}')
+        return
+    if level in ('STOP', 'TP', 'ENTRY'):
         # Пробуем push-уведомления (ntfy → Telegram fallback)
         try:
             from .push_notifier import send_push

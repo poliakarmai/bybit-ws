@@ -1360,6 +1360,14 @@ async def async_main_loop():
             # Кешируем для следующего цикла
             old_positions = new_positions
 
+            # ── Дайджест CONFLUENCE: копим события, шлём раз в час ──
+            # Раньше каждый конфлюенс 3/3 уходил отдельным сообщением (до 70/час).
+            try:
+                from .alerts import flush_confluence_digest
+                await run_in_thread(flush_confluence_digest)
+            except Exception as e:
+                log_event(f'⚠️ main_async: confluence digest: {type(e).__name__}: {e}')
+
             # ── WebSocket push для real-time дашборда ──
             try:
                 from .rpc import ws_broadcast
