@@ -177,11 +177,16 @@ def format_alert(rep: dict) -> str:
 
 
 def main(argv=None) -> int:
-    """CLI-обёртка: строит отчёт, печатает его и при ``alert`` шлёт Telegram-алерт.
+    """CLI-обёртка: строит отчёт и печатает его только при срабатывании.
 
-    Вывод — JSON при ``--json``, иначе читаемый текст с словом ``ALERT``/``ok``.
+    Тишина при ``ok`` — контракт с no_agent-кроном: stdout доставляется
+    вербатим, поэтому печать отчёта без алерта превращает сторожа в
+    ежечасный спам «входов 1, блокировок 4 … ok» (19.12.2026). Печатаем
+    ровно те случаи, когда есть что читать: ``alert``, ``--dry-run``
+    (диагностика), ``--json`` (машинный разбор), ``--verbose`` (отчёт всегда).
+
     Отправка выполняется только если ``report['alert']`` и не ``--dry-run``:
-    ``watchdog.py:169`` вызывает ``send_telegram_alert(format_alert(rep), level="STOP")``;
+    ``watchdog.py:224`` вызывает ``send_telegram_alert(format_alert(rep), level="STOP")``;
     исключение канала перехватывается в stderr и не ломает запуск. Всегда
     возвращает 0, даже при сработавшем алерте.
     """
@@ -190,21 +195,28 @@ def main(argv=None) -> int:
     p.add_argument("--min-blocks", type=int, default=20, help="порог блокировок для алерта")
     p.add_argument("--dry-run", action="store_true", help="только вывод, без алерта")
     p.add_argument("--json", action="store_true", help="JSON-вывод")
+    p.add_argument("--verbose", action="store_true", help="печатать отчёт и при ok")
     a = p.parse_args(argv)
 
     rep = build_report(a.hours, a.min_blocks)
+    report_text = "\n".join([
+        f"окно {rep['window_hours']}ч с {rep['since']}: входов {rep['entries']}, "
+        f"блокировок {rep['blocks']} в {rep['blocked_hours']} разн. часах "
+        f"(порог {rep['min_blocks']} строк или 3 часа)"
+        + (f", последняя {rep['last_block_at']}" if rep["last_block_at"] else ""),
+        *[
+            line
+            for t in rep["top_reasons"]
+            for line in ([f"  ×{t['count']:5d}  {t['reason']}"]
+                         + ([f"           ↳ {t['last']}"] if t.get("last") and t["last"] != t["reason"] else []))
+        ],
+        "ALERT" if rep["alert"] else "ok",
+    ])
+
     if a.json:
         print(json.dumps(rep, ensure_ascii=False, indent=2))
-    else:
-        print(f"окно {rep['window_hours']}ч с {rep['since']}: входов {rep['entries']}, "
-              f"блокировок {rep['blocks']} в {rep['blocked_hours']} разн. часах "
-              f"(порог {rep['min_blocks']} строк или 3 часа)"
-              + (f", последняя {rep['last_block_at']}" if rep["last_block_at"] else ""))
-        for t in rep["top_reasons"]:
-            print(f"  ×{t['count']:5d}  {t['reason']}")
-            if t.get("last") and t["last"] != t["reason"]:
-                print(f"           ↳ {t['last']}")
-        print("ALERT" if rep["alert"] else "ok")
+    elif rep["alert"] or a.dry_run or a.verbose:
+        print(report_text)
 
     if rep["alert"] and not a.dry_run:
         try:

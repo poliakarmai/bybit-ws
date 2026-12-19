@@ -162,3 +162,54 @@ def test_should_alert_hours_criterion():
     # старый путь без n_hours не ломается
     assert should_alert(0, 25, 20) is True
     assert should_alert(0, 25, 20, n_hours=0) is True
+
+
+def test_main_is_silent_when_ok(tmp_path, monkeypatch, capsys):
+    """Контракт с no_agent-кроном: stdout доставляется вербатим, поэтому при ``ok``
+    печатать нечего. Регресс 19.12.2026 — крон ежечасно слал «входов 1 … ok».
+
+    Негативный контроль внутри: тот же прогон с ``--verbose`` обязан печатать
+    отчёт при ok, иначе тест зелёный и на «main вообще ничего не печатает».
+    """
+    import watchdog as wd
+
+    lines = [_line(NOW - timedelta(minutes=5), POST_ONLY)]  # 1 блокировка, входов 0
+    log = _log(tmp_path, lines)
+    db = _db(tmp_path, [NOW - timedelta(minutes=30)])       # есть вход → ok
+    monkeypatch.setattr(wd, "EVENTS_LOG_PATH", log)
+    monkeypatch.setattr(wd, "STATE_DB_PATH", db)
+    monkeypatch.setattr(wd, "datetime", _FrozenDatetime)
+
+    assert wd.main(["--hours", "6"]) == 0
+    assert capsys.readouterr().out == "", "при ok stdout обязан быть пустым (иначе крон спамит)"
+
+    assert wd.main(["--hours", "6", "--verbose"]) == 0
+    out = capsys.readouterr().out
+    assert "ok" in out and "входов 1" in out, "негативный контроль: --verbose печатает отчёт при ok"
+
+    assert wd.main(["--hours", "6", "--json"]) == 0
+    assert '"alert": false' in capsys.readouterr().out
+
+
+def test_main_prints_report_on_alert(tmp_path, monkeypatch, capsys):
+    """Сработавший сторож обязан печатать отчёт (его доставляет крон) даже без --verbose."""
+    import watchdog as wd
+
+    lines = [_line(NOW - timedelta(minutes=m), DEPOSIT) for m in range(1, 40)]
+    log = _log(tmp_path, lines)
+    db = _db(tmp_path, [])                                  # входов ноль
+    monkeypatch.setattr(wd, "EVENTS_LOG_PATH", log)
+    monkeypatch.setattr(wd, "STATE_DB_PATH", db)
+    monkeypatch.setattr(wd, "datetime", _FrozenDatetime)
+
+    assert wd.main(["--hours", "6", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "ALERT" in out and "входов 0" in out, "при срабатывании отчёт печатается"
+
+
+class _FrozenDatetime(datetime):
+    """datetime.now() → NOW, чтобы фикстуры не зависели от реальных часов."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return NOW if tz is None else NOW.astimezone(tz)
