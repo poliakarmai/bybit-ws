@@ -1005,6 +1005,28 @@ def auto_entry_scan(positions):
                     confluence_mult = 1.15  # +15% при 2/3
             margin *= confluence_mult
 
+            # ── Клампим маржу в бюджет концентрации ДО расчёта qty ──
+            # Иначе бонус за конфлюенс (×1.5) превращает легальный минимальный
+            # лот в «сверх 5% от equity» и вход режется целиком (лог CONC BLOCK
+            # 18.12: $7.5 / $85 при min_margin $5 → 0 сделок).
+            try:
+                from .position_sizing import _FB_MIN_MARGIN, _p as _ps_p, get_deposit
+                from .risk_manager import (
+                    MAX_RISK_PER_SYMBOL_PCT,
+                    cap_margin_by_concentration,
+                )
+                _mm = float(_ps_p('min_margin', _FB_MIN_MARGIN))
+                _equity = float(get_deposit() or 0)
+                if _equity > 0:
+                    _capped = cap_margin_by_concentration(sym, margin, positions, _equity, _mm)
+                    if _capped < margin - 1e-9:
+                        log_event(f'✂️ CONC CAP {sym}: маржа ${margin:.1f} → ${_capped:.1f} '
+                                  f'(бюджет {MAX_RISK_PER_SYMBOL_PCT:.0%} от ${_equity:.0f})')
+                        margin = _capped
+            except Exception as e:
+                log_event(f'⚠️ auto_entry: conc cap {type(e).__name__}: {e} — вход заблокирован')
+                continue
+
             # Получаем BB для уровней входа
             bb2 = get_bb_data(sym, 'D')
             if not bb2:

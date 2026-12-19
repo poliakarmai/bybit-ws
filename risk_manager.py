@@ -194,6 +194,34 @@ def check_symbol_concentration(symbol: str, new_margin: float, positions: dict) 
     return _dec(True, '', risk_pct, total_margin, total_equity)
 
 
+def cap_margin_by_concentration(symbol: str, margin: float, positions: dict,
+                                equity: float, min_margin: float) -> float:
+    """Урезать маржу до бюджета концентрации, а не блокировать вход.
+
+    Зачем: на маленьком счёте (equity $65) бюджет 5% = $3.25, а биржевой
+    минимальный лот — маржа $5. Минимальный лот разрешён всегда (см.
+    check_symbol_concentration), но множители размера поверх него
+    (confluence ×1.5 и т.п.) превращали легальный минимальный лот в
+    «сверх нормы» — и вход резался целиком, хотя %-лимит нарушала только
+    добавка. Здесь добавка снимается, лот остаётся.
+
+    Аргументы, которые нельзя получить тут (equity, min_margin) передаются
+    вызывающим: функция остаётся чистой и без сети.
+
+    Возвращает маржу ≤ cap; если маржа уже в бюджете — без изменений.
+    """
+    try:
+        existing = 0.0
+        for sym, p in (positions or {}).items():
+            if sym == symbol:
+                existing += float((p or {}).get('margin', 0) or 0)
+        budget = MAX_RISK_PER_SYMBOL_PCT * float(equity) - existing
+        cap = max(float(min_margin), budget)
+        return min(float(margin), cap) if cap > 0 else float(margin)
+    except (TypeError, ValueError):
+        return float(margin)
+
+
 def _load_risk_state() -> dict:
     """Загрузить состояние risk-менеджера из JSON."""
     try:
