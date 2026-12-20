@@ -751,18 +751,36 @@ def _gate_day_pnl_pct() -> float | None:
         return None
 
 
-def _gate_stop_price(bb2: dict, price: float) -> float:
-    """Стоп там, где его реально ставит auto_sl: `bb['lower'] * 0.93`.
+def _entry_stop_distance(entry: float, atr: float, leverage: float) -> float:
+    """Доля от входа, на которой РЕАЛЬНО встаёт стоп (конвенция unified_sl).
 
-    Источник истины — bybit_ws/auto_sl.py (sl_price = bb['lower'] * 0.93, фолбэк
-    mark × 0.93). Гейт обязан валидировать РЕАЛЬНЫЙ стоп: со стопом 2×ATR R:R
-    падает ниже 1.5 и вход блокируется на здоровом рынке (замер GRAM 14.12.2026:
-    2 ATR = 13.7% против цели 10.7% → R:R 0.78 вместо 2.06).
+    `unified_sl._calc_default_sl`: dist = clamp(1.5×ATR/entry, 3%, 10%), сверху
+    ещё кламп по ликвидации 0.8/lev. Стоп всегда НИЖЕ входа — это и есть причина,
+    по которой гейт не имеет права считать стоп от `bb.lower × 0.93`: при входе
+    ниже полосы такой «стоп» оказывается выше входа (NEAR 20.12: entry 1.79,
+    «стоп» 1.845) и уровни LONG нарушаются на здоровом плане.
     """
-    lower = float((bb2 or {}).get('lower') or 0)
-    if lower > 0:
-        return lower * 0.93
-    return price * 0.93
+    try:
+        from .unified_sl import LIQ_SAFETY as _liq_safety, _sl_params
+        mult, lo, hi = _sl_params()
+    except Exception:                     # unified_sl недоступен — дефолты того же контракта
+        mult, lo, hi, _liq_safety = 1.5, 0.03, 0.10, 0.8
+    lev = float(leverage or 0)
+    if lev > 0:
+        hi = min(hi, _liq_safety / lev)
+        lo = min(lo, hi)
+    if atr and atr > 0 and entry > 0:
+        return max(lo, min(hi, mult * atr / entry))
+    return hi
+
+
+def _gate_stop_price(price: float, atr: float, leverage: float) -> float:
+    """Цена стопа для плана гейта — по конвенции unified_sl, а не BB×0.93."""
+    entry = float(price or 0)
+    if entry <= 0:
+        return 0.0
+    dist = _entry_stop_distance(entry, float(atr or 0), leverage)
+    return round(entry * (1 - dist), 8)
 
 
 def _gate_market_context(sym: str, tf_seconds: float = 86400.0) -> dict:
@@ -825,11 +843,14 @@ def _gate_check_for_long(sym: str, price: float, bb2: dict, ctx: dict | None = N
     except Exception:
         resolved = 0
     ctx = ctx or _gate_market_context(sym)
+    # Стоп — по конвенции unified_sl (ATR-based, ниже входа), а не BB×0.93:
+    # та формула даёт стоп ВЫШЕ входа, когда вход стоит ниже нижней полосы.
+    stop = _gate_stop_price(price, atr, _strategy_leverage('Buy'))
     plan = {
         'capital': get_deposit(),
         'side': 'long',
         'entry': price,
-        'stop': _gate_stop_price(bb2, price),
+        'stop': stop,
         'target': bb2.get('middle', 0) or 0,
         'atr': atr,
         'last_close': ctx.get('last_close') or price,   # нет закрытия — не выдумываем погоню
@@ -837,6 +858,9 @@ def _gate_check_for_long(sym: str, price: float, bb2: dict, ctx: dict | None = N
         'adv_usd': ctx.get('adv_usd', 0.0),
         'tf_seconds': 86400,
         'instrument': 'perp',
+        # Вход ставится лимиткой (PostOnly) — гейт обязан знать это, чтобы не
+        # трактовать «вход ниже рынка» как погоню за ценой.
+        'order_type': 'limit',
         'min_order_amt': min_amt,
         'min_order_qty': min_qty,
         'p_win': 0.5,
@@ -844,6 +868,65 @@ def _gate_check_for_long(sym: str, price: float, bb2: dict, ctx: dict | None = N
         'day_pnl_pct': _gate_day_pnl_pct(),
     }
     return gate_check(plan), plan
+
+
+def _entry_discount(sym_discount, regime_discount) -> float:
+    """Дисконт входа от нижней BB: МИНИМУМ, а не произведение.
+
+    `entry_discount` из per_symbol_optimal.json оптимизирован на исторических
+    свечах без режимного множителя (`optimize_params.backtest_params` берёт
+    только `entry_discount`), поэтому произведение 0.95 × 0.90 = 0.855 уводило
+    лимитку на 20–26% ниже рынка и ниже любого стопа — у всех 22 символов
+    конфига. Режим может ужесточить вход, но не складываться с per-symbol.
+    """
+    try:
+        sym_d = float(sym_discount or 1.0)
+    except (TypeError, ValueError):
+        sym_d = 1.0
+    try:
+        reg_d = float(regime_discount or 1.0)
+    except (TypeError, ValueError):
+        reg_d = 1.0
+    if sym_d <= 0:
+        sym_d = 1.0
+    if reg_d <= 0:
+        reg_d = 1.0
+    return min(sym_d, reg_d)
+
+
+def _entry_level_price(bb2: dict, discount: float, cur: float,
+                       atr: float, slip: float = 0.03) -> tuple:
+    """Цена лимитки входа: lower × discount с потолком от текущего рынка.
+
+    Лимитка, ушедшая глубоко под цену, за TTL (2ч) не исполнится: символ занят,
+    вход не открыт, cleanup снимает ордер и цикл ставит ту же цену — пруф
+    20.12.2026: NEAR −23% от рынка, 3 авто-снятия за сутки, 0 исполнений за 7 дней.
+    Потолок — тот же конверт, что у правила погони гейта (3% / 1 ATR), иначе
+    вход отсекается на ровном месте на низковолатильных символах.
+
+    Returns:
+        (price, capped) — capped=True, если уровень подвинут к рынку.
+    """
+    level = float(bb2['lower']) * discount
+    cur = float(cur or 0)
+    if cur <= 0:
+        return round(level, 4), False
+    try:
+        slip = float(slip)
+    except (TypeError, ValueError):
+        slip = 0.03
+    if slip <= 0:
+        slip = 0.03
+    max_gap = cur * slip
+    try:
+        atr = float(atr or 0)
+    except (TypeError, ValueError):
+        atr = 0.0
+    if atr > 0:
+        max_gap = min(max_gap, atr)
+    if level < cur - max_gap:
+        return round(cur - max_gap, 4), True
+    return round(level, 4), False
 
 
 def auto_entry_scan(positions):
@@ -1034,9 +1117,22 @@ def auto_entry_scan(positions):
             # Compute RSI for entry diagnostics (if not already in scored result)
             if s.get('rsi') is None:
                 s['rsi'] = _calc_rsi(sym)
-            # Per-symbol оптимальный дисконт × режимный множитель (Фаза 5.2 + 5.4)
+            # Дисконт от нижней BB: минимум из per-symbol и режимного (см. _entry_discount).
             sym_discount = _get_symbol_param(sym, 'entry_discount', 1.0)
-            price = round(bb2['lower'] * sym_discount * entry_discount_mult, 4)
+            discount = _entry_discount(sym_discount, entry_discount_mult)
+            _atr_level = 0.0
+            try:
+                from .position_sizing import get_atr as _get_atr_d
+                _atr_level = float(_get_atr_d(sym, 'D') or 0)
+            except Exception:
+                _atr_level = 0.0
+            price, _capped = _entry_level_price(
+                bb2, discount, bb2.get('cur'), _atr_level,
+                float(os.getenv('BYBIT_ENTRY_MAX_SLIP', '0.03')))
+            if _capped:
+                log_event(f'📍 ENTRY CAP {sym}: уровень ${bb2["lower"] * discount:.4f} → '
+                          f'${price:.4f} (ближе к рынку ${bb2.get("cur")}, '
+                          f'предел 3%/1 ATR)')
             # плечо берём из того же источника, что apply_entry_leverage ниже:
             # литерал 3 расходился с конфигом при смене leverage
             notional = margin * _strategy_leverage('Buy')

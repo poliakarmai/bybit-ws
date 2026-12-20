@@ -134,6 +134,7 @@ def check(plan):
     p_win = _opt(plan, 'p_win', 0.5)
     day_pnl_pct = _opt(plan, 'day_pnl_pct', None)
     resolved_calls = int(_opt(plan, 'resolved_calls', 0.0))
+    order_type = str(plan.get('order_type') or 'market').lower()
 
     metrics.update({
         'side': side, 'instrument': instrument, 'p_win': p_win,
@@ -207,13 +208,28 @@ def check(plan):
                         f'({min_stop_atr * atr:.4g}) — выбьет шумом')
 
         # ── 8. погоня за ценой ──
+        short = side == 'short'
         if last_close is not None:          # отсутствие поля уже попало в fail выше
             gap_abs = abs(entry - last_close)
             gap_pct = gap_abs / last_close * 100 if last_close > 0 else 0.0
             chase_atr = gap_abs / atr if atr > 0 else 0.0
             metrics['chase_atr'] = chase_atr
             metrics['chase_pct'] = gap_pct
-            if chase_atr > max_chase_atr or gap_pct > max_chase_pct:
+            # Направленная погоня: для LONG платим вверх, если вход ВЫШЕ рынка;
+            # для SHORT — если вход НИЖЕ рынка. Лимитка на откате (вход ниже
+            # рынка для LONG) ничего не догоняет: она исполнится только если
+            # цена вернётся к уровню, иначе истечёт по TTL. Раньше правило
+            # считало |entry − last_close| и блокировало КАЖДУЮ лимитку в
+            # откате (NEAR 20.12: вход 1.79 при рынке 2.33 → «погоня 3.5 ATR»,
+            # при том что цена физически не может «убежать» от лимитки).
+            paying_up = (entry < last_close) if short else (entry > last_close)
+            if order_type != 'limit':
+                # Для маркет-ордера направление не спасает: план, отличающийся
+                # от рынка, всё равно исполнится по рынку — проверяем |gap|.
+                paying_up = True
+            metrics['paying_up'] = paying_up
+            metrics['order_type'] = order_type
+            if paying_up and (chase_atr > max_chase_atr or gap_pct > max_chase_pct):
                 fail.append(f'погоня за ценой: вход {entry:g} vs last_close {last_close:g} '
                             f'= {chase_atr:.2f} ATR / {gap_pct:.2f}% '
                             f'(лимит {max_chase_atr:.1f} ATR и {max_chase_pct:.1f}%)')
