@@ -55,7 +55,7 @@ from .auto_short import (
 )
 from .auto_tp import apply_auto_tp, auto_take_profit
 from .bb_scalp import check_scalp_signals, execute_scalp
-from .cleanup import report_expired_orders
+from .cleanup import cancel_expired_bot_orders, report_expired_orders
 from .correlation import check_correlation
 from .dca import check_dca
 from .funding_entry import check_funding_signals, execute_funding_entry
@@ -876,9 +876,20 @@ async def heavy_cycle_async(cfg, positions, cycle_count, orders=None):
             if err:
                 log_event(f'⏱️ heavy task {i}: timeout — {err}')
 
-    # ── Просроченные лимитки: только АЛЕРТ, без отмены ──
-    # Авто-отмена невозможна: createType='CreateByUser' и у ордеров бота тоже,
-    # ручные лимитки пользователя неотличимы (см. cleanup.report_expired_orders).
+    # ── Просроченные лимитки: свои (`ae_…`) снимаем, чужие — только алерт ──
+    # Ручные лимитки пользователя не отличить по createType (Bybit ставит
+    # CreateByUser и у ордеров бота), но бот пишет свой orderLinkId (`ae_…`),
+    # поэтому авто-снятие идёт по префиксу, а не по типу создания.
+    try:
+        cancel_msgs, _cancel_err = await run_in_thread(
+            cancel_expired_bot_orders, orders or {}, time.time(), timeout=5
+        )
+        if isinstance(cancel_msgs, list):
+            for msg in cancel_msgs:
+                log_event(msg)
+    except Exception as e:
+        log_event(f'⚠️ auto-cancel stale orders: {e}')
+
     try:
         stale_msgs, _stale_err = await run_in_thread(
             report_expired_orders, orders or {}, time.time(), timeout=5

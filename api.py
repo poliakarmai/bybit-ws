@@ -364,6 +364,7 @@ def fetch_orders():
                 'kind': kind, 'price': price, 'trigger': trigger,
                 'qty': qty, 'side': side, 'createdTime': create_time,
                 'cumExecQty': cum_exec,
+                'orderLinkId': o.get('orderLinkId') or '',
             }
         cursor = data['result'].get('nextPageCursor', '')
         if not cursor:
@@ -822,6 +823,7 @@ async def fetch_orders_async():
                 'qty': float(o['qty']), 'side': o['side'],
                 'createdTime': o.get('createdTime', ''),
                 'cumExecQty': float(o.get('cumExecQty', 0) or 0),
+                'orderLinkId': o.get('orderLinkId') or '',
             }
         cursor = data['result'].get('nextPageCursor', '')
         if not cursor:

@@ -17,6 +17,67 @@ def get_ttl_for_grid(order):
         return GRID_TIMEOUTS['M5']
     return GRID_TIMEOUTS['OTHER']
 
+
+# Префиксы orderLinkId, которыми бот помечает СВОИ лимитки входа.
+# `ae_` — auto_entry.py (единственное место постановки лимиток входа);
+# `te_` — time_exit (маркет-выход, к лимиткам входа не относится).
+# Всё остальное (пусто, `h…` из api.py, ручные ордера) — не наше, не трогаем.
+BOT_LINK_PREFIXES = ('ae_',)
+
+
+def is_bot_limit_entry(order) -> bool:
+    """Своя лимитка входа? Признак — префикс orderLinkId, а не createType."""
+    return str(order.get('orderLinkId') or '').startswith(BOT_LINK_PREFIXES)
+
+
+def cancel_expired_bot_orders(orders_now, now_ts):
+    """Авто-снятие СВОИХ лимиток входа старше TTL.
+
+    Раньше был только alert (`report_expired_orders`): ручные лимитки не отличить
+    по createType (Bybit ставит CreateByUser и у ордеров бота). Теперь бот пишет
+    свой orderLinkId (`ae_…`), поэтому свои лимитки можно снимать автоматически,
+    а чужие по-прежнему не трогать — для них остаётся алерт.
+
+    Возраст: `first_seen` из ORDERS_METADATA, иначе `createdTime`. TTL —
+    `get_ttl_for_grid` (2ч для LIMIT_ENTRY). При отмене в ORDERS_METADATA
+    ставится `expired_alerted=True`, чтобы alert-only детектор не звонил
+    вдогонку в этом же цикле. Возвращает список сообщений (пустой — нечего снимать).
+    """
+    meta = load_json(ORDERS_METADATA) or {}
+    msgs = []
+    for key, o in orders_now.items():
+        if o.get('kind') != 'LIMIT_ENTRY':
+            continue
+        if o.get('status') not in ('New', 'PartiallyFilled'):
+            continue
+        if not is_bot_limit_entry(o):
+            continue
+        created = (meta.get(key) or {}).get('first_seen')
+        if created is None:
+            try:
+                created = float(o.get('createdTime') or 0) / 1000
+            except (TypeError, ValueError):
+                continue
+        if not created:
+            continue
+        ttl = get_ttl_for_grid(o)
+        age = now_ts - created
+        if age <= ttl:
+            continue
+        if not cancel_order(o['symbol'], o['orderId']):
+            msgs.append(f'⚠️ Авто-снятие не удалось: {o["symbol"]} лимитка {age / 3600:.0f}ч')
+            continue
+        meta.setdefault(key, {})['expired_alerted'] = True
+        meta[key]['auto_cancelled'] = now_ts
+        msg = (f'🗑️ Авто-снятие: {o["symbol"]} лимитка висела {age / 3600:.0f}ч '
+               f'(qty {o.get("qty")} @ ${o.get("price")}), TTL {ttl // 3600}ч — отменена')
+        log_event(msg)
+        add_alert('INFO', msg)
+        msgs.append(msg)
+    if msgs:
+        save_json(ORDERS_METADATA, meta)
+    return msgs
+
 def check_expired_orders(orders_now, prev_orders_snapshot, now_ts):
     """Находит просроченные лимитки и запоминает их первое появление.
 
