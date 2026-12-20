@@ -205,3 +205,27 @@ def test_level_bad_slip_falls_back(ae):
     price, capped = ae._entry_level_price(bb, 0.95, 10.0, 0.0, slip='junk')
     assert capped is True
     assert price == pytest.approx(9.7)
+
+
+# ── 5. пропуск из-за нулевой маржи больше не молчит ─────────────────────
+def test_sizing_skip_message_score_floor(ae):
+    """ONDO 20.12: score 24/55 (норм. 4.8) → маржа 0 и НИ ОДНОЙ строки в логе."""
+    msg = ae._sizing_skip_message('ONDOUSDT', 24, 4.8)
+    assert 'SCORE FLOOR' in msg
+    assert 'ONDOUSDT' in msg
+    assert '24' in msg, f'raw-скор потерялся: {msg}'
+
+
+def test_sizing_skip_message_lock_or_deposit(ae):
+    """Маржа 0 при достаточном скоре — другая причина, другая метка."""
+    msg = ae._sizing_skip_message('BTCUSDT', 40, 8.0)
+    assert 'SIZING ZERO' in msg
+    assert 'SCORE FLOOR' not in msg
+    assert 'BTCUSDT' in msg
+
+
+def test_sizing_skip_message_never_empty(ae):
+    """Инвариант: ни один пропуск не бывает безымянным."""
+    for raw, norm in ((0, 0), (27, 5.4), (28, 5.6), (55, 10)):
+        msg = ae._sizing_skip_message('XUSDT', raw, norm)
+        assert msg and 'XUSDT' in msg, f'пустое сообщение для {raw}/{norm}'

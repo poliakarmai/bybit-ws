@@ -929,6 +929,22 @@ def _entry_level_price(bb2: dict, discount: float, cur: float,
     return round(level, 4), False
 
 
+def _sizing_skip_message(sym: str, raw_score: float, normalized_score: float) -> str:
+    """Сообщение о пропуске входа из-за нулевой маржи (никогда не пустое).
+
+    `_score_multiplier` возвращает 0 при score < 5.5 (raw < 27.5 из 55), и код
+    молча делал `continue`: кандидат, прошедший min_score режима, порог
+    bb_threshold и MTF-конфлюенс, исчезал из лога без следа (ONDO 20.12:
+    score 24/55 → 0 строк, «почему не вошли» не восстановить). Разные причины
+    получают разные метки, чтобы фильтр искался по логу, а не по коду.
+    """
+    if normalized_score < 5.5:
+        return (f'🎯 SCORE FLOOR {sym}: score={raw_score:.0f}/55 '
+                f'(< 5.5 норм. порога сайзинга) — маржа 0, вход пропущен')
+    return (f'💤 SIZING ZERO {sym}: margin=0 '
+            f'(score={raw_score:.0f}/55, замок/депозит) — вход пропущен')
+
+
 def auto_entry_scan(positions):
     """Скрининг и авто-вход по 9-метричному скорингу (v4.0 + LSTM-режим 5.4)."""
     entries = []
@@ -1076,6 +1092,8 @@ def auto_entry_scan(positions):
             normalized_score = min(10, s['score'] / 5)  # 25→5, 50→10
             margin = margin_for_strategy('long', score=normalized_score, symbol=sym) * aggression * volatility_scale(sym)
             if margin <= 0:
+                # Причина пропуска обязана попасть в лог (см. _sizing_skip_message).
+                log_event(_sizing_skip_message(sym, s['score'], normalized_score))
                 continue
 
             # ── Фаза 4.3.6: MTF-конфлюенс → бонус к позиции ──
