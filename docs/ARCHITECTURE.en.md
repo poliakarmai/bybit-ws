@@ -63,7 +63,7 @@ CYCLE (30s)
 | Cycle time | 30s | `bybit_ws/main_async.py` |
 | Heavy cycle | 300s (10 cycles) | `bybit_ws/main_async.py` |
 | Healthcheck | `GET /health` — timestamp of the last cycle | `rpc.py` |
-| RAM | varies; do not store as a number | `systemctl --user show bybit-ws-async -p MemoryCurrent` |
+| RAM | varies; do not store as a number | `systemctl --user show bybit-ws -p MemoryCurrent` |
 
 Value verification (not from memory):
 
@@ -256,7 +256,7 @@ web/proxy_server.py (:8765)
 1. cp state.db state.db.bak           # backup
 2. git pull                            # new code
 3. bash deploy.sh --force              # atomic symlink swap + tests
-4. systemctl --user restart bybit-ws-async
+4. systemctl --user restart bybit-ws
 5. curl http://127.0.0.1:8766/health  # verify
 ```
 
@@ -364,8 +364,8 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8766/metrics | grep '
 
 **Bot does not start:**
 ```bash
-systemctl --user status bybit-ws-async
-journalctl --user -u bybit-ws-async -f
+systemctl --user status bybit-ws
+journalctl --user -u bybit-ws -f
 # SQLite lock: rm state.db-wal state.db-shm (safe)
 ```
 
@@ -379,11 +379,11 @@ curl http://127.0.0.1:8766/positions
 ```bash
 TOKEN=$(sqlite3 ~/.local/share/bybit-ws/state.db "SELECT value FROM kv_store WHERE key='rpc_auth_token'")
 curl -s http://127.0.0.1:8766/rpc/circuit_breaker -H "Authorization: Bearer $TOKEN"
-systemctl --user restart bybit-ws-async   # reset CB — restart only
+systemctl --user restart bybit-ws   # reset CB — restart only
 ```
 
 **High memory:**
 ```bash
 ps aux | grep bybit-ws
-systemctl --user restart bybit-ws-async
+systemctl --user restart bybit-ws
 ```

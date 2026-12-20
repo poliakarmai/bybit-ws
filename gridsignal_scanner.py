@@ -8,7 +8,7 @@ v4.0: SHORT-режим, честный Multi-TF (D/5/3), RSI(14) метрика.
 для стратегии Bollinger Grid (LONG + SHORT).
 
 Использует bybit CLI (ключи из ~/.config/bybit-cli/config).
-Основной монитор (bybit-ws-async) использует api.py → env-ключи (EnvironmentFile).
+Основной монитор (bybit-ws) использует api.py → env-ключи (EnvironmentFile).
 """
 
 import json

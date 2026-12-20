@@ -116,8 +116,8 @@ class RpcAdminMixin:
                 os.environ['BYBIT_ML_ENABLED'] = new_val
                 _rt._json_response(self, {
                     'ml_enabled': new_val == '1',
-                    'note': 'Перезапустите bybit-ws-async для применения',
-                    'restart_cmd': 'systemctl --user restart bybit-ws-async'
+                    'note': 'Перезапустите bybit-ws для применения',
+                    'restart_cmd': 'systemctl --user restart bybit-ws'
                 })
                 return
         # GET — показать текущий статус

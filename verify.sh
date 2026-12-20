@@ -47,10 +47,10 @@ echo "════════ verify bybit-ws @ $(date '+%Y-%m-%d %H:%M:%S') �
 
 # ── 1. Сервис ────────────────────────────────────────────────────────────
 hdr "1. Сервис"
-if [ "$(systemctl --user is-active bybit-ws-async 2>/dev/null)" = "active" ]; then
+if [ "$(systemctl --user is-active bybit-ws 2>/dev/null)" = "active" ]; then
     ok "systemd: active"
 else
-    bad "systemd: НЕ active — systemctl --user status bybit-ws-async"
+    bad "systemd: НЕ active — systemctl --user status bybit-ws"
 fi
 
 # ── 2. RPC /health ───────────────────────────────────────────────────────
@@ -179,7 +179,7 @@ hdr "9. Ошибки в events.log (с момента старта сервис�
 if [ -f "$LOG" ]; then
     # Считаем не «за сутки», а с момента старта: после рестарта старые ошибки
     # (до фикса) висят в логе весь день и держат ложный warning.
-    SINCE=$(date -d "$(systemctl --user show bybit-ws-async -p ActiveEnterTimestamp --value 2>/dev/null)" '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
+    SINCE=$(date -d "$(systemctl --user show bybit-ws -p ActiveEnterTimestamp --value 2>/dev/null)" '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
     [ -n "$SINCE" ] || SINCE="$(date '+%Y-%m-%d') 00:00:00"
     # Строки без ведущего "[timestamp]" (продолжения traceback) substr превращал в
     # мусорные "даты" вроде "raceback (most rec", и они проходили сравнение ts>=since.

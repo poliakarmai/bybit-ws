@@ -112,14 +112,14 @@ print(r['result']['list'][0]['totalEquity'] if r['retCode']==0 else r)
 ```bash
 # Установка как systemd-сервис
 mkdir -p ~/.config/systemd/user
-cp deploy/bybit-ws-async.service ~/.config/systemd/user/
+cp deploy/bybit-ws.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 loginctl enable-linger $USER        # чтобы бот жил после выхода из SSH
-systemctl --user enable --now bybit-ws-async
+systemctl --user enable --now bybit-ws
 
 # Проверка
-systemctl --user status bybit-ws-async    # active (running)
-journalctl --user -u bybit-ws-async -f   # смотри логи
+systemctl --user status bybit-ws    # active (running)
+journalctl --user -u bybit-ws -f   # смотри логи
 curl http://localhost:8766/health         # {"status":"alive"}
 ```
 
@@ -171,7 +171,7 @@ TG_CHAT_ID=123456789
      base_url: "https://api.bybit.com"  # убрал -testnet
    ```
 4. Обнови `~/.config/bybit-ws/env` с боевыми ключами
-5. Перезапусти: `systemctl --user restart bybit-ws-async`
+5. Перезапусти: `systemctl --user restart bybit-ws`
 
 ---
 
@@ -188,7 +188,7 @@ TG_CHAT_ID=123456789
 
 ### Что делать если позиции не открываются?
 1. Проверь: `TOKEN=$(sqlite3 ~/.local/share/bybit-ws/state.db "SELECT value FROM kv_store WHERE key='rpc_auth_token'")` и затем `curl -H "Authorization: Bearer $TOKEN" localhost:8766/positions`
-2. Проверь логи: `journalctl --user -u bybit-ws-async -n 50`
+2. Проверь логи: `journalctl --user -u bybit-ws -n 50`
 3. Убедись что баланс > $30
 4. Проверь Circuit Breaker: `curl -H "Authorization: Bearer $TOKEN" localhost:8766/risk`
 

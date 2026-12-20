@@ -63,7 +63,7 @@
 | Cycle time | 30s | `bybit_ws/main_async.py` |
 | Heavy cycle | 300s (10 циклов) | `bybit_ws/main_async.py` |
 | Healthcheck | `GET /health` — timestamp последнего цикла | `rpc.py` |
-| RAM | плавает; не хранить числом | `systemctl --user show bybit-ws-async -p MemoryCurrent` |
+| RAM | плавает; не хранить числом | `systemctl --user show bybit-ws -p MemoryCurrent` |
 
 Проверка значений (не по памяти):
 
@@ -256,7 +256,7 @@ web/proxy_server.py (:8765)
 1. cp state.db state.db.bak           # backup
 2. git pull                            # new code
 3. bash deploy.sh --force              # atomic symlink swap + tests
-4. systemctl --user restart bybit-ws-async
+4. systemctl --user restart bybit-ws
 5. curl http://127.0.0.1:8766/health  # verify
 ```
 
@@ -364,10 +364,10 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8766/metrics | grep '
 
 **Бот не стартует:**
 ```bash
-systemctl --user status bybit-ws-async
-journalctl --user -u bybit-ws-async -f
+systemctl --user status bybit-ws
+journalctl --user -u bybit-ws -f
 # SQLite lock: останови сервис и сделай checkpoint (НЕ rm -wal/-shm — потеряешь WAL-транзакции)
-systemctl --user stop bybit-ws-async
+systemctl --user stop bybit-ws
 sqlite3 ~/.local/share/bybit-ws/state.db "PRAGMA wal_checkpoint(TRUNCATE);"
 ```
 
@@ -381,11 +381,11 @@ curl http://127.0.0.1:8766/positions
 ```bash
 TOKEN=$(sqlite3 ~/.local/share/bybit-ws/state.db "SELECT value FROM kv_store WHERE key='rpc_auth_token'")
 curl -s http://127.0.0.1:8766/rpc/circuit_breaker -H "Authorization: Bearer $TOKEN"
-systemctl --user restart bybit-ws-async   # сброс CB — только рестартом
+systemctl --user restart bybit-ws   # сброс CB — только рестартом
 ```
 
 **High memory:**
 ```bash
 ps aux | grep bybit-ws
-systemctl --user restart bybit-ws-async
+systemctl --user restart bybit-ws
 ```

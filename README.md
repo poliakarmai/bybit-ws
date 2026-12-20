@@ -122,7 +122,7 @@ pip install "git+https://github.com/poliakarmai/bybit-ws.git"
 `place_entry` — реальный ордер. Держи `RPC_TOKEN` в env, не в конфиге MCP-клиента в открытом виде.
 
 Проверка: агент вызывает `get_positions` → позиции с uPnL. Пусто/ошибка подключения —
-сначала подними движок: `systemctl --user start bybit-ws-async`, затем `curl -s 127.0.0.1:8766/health`.
+сначала подними движок: `systemctl --user start bybit-ws`, затем `curl -s 127.0.0.1:8766/health`.
 
 ---
 

@@ -33,17 +33,17 @@ python3 test_smoke.py || {
 # ── 4. Graceful рестарт ──
 echo "🔄 Рестарт сервиса..."
 START_TS=$(date +%s)
-systemctl --user stop bybit-ws-async
+systemctl --user stop bybit-ws
 for i in $(seq 1 10); do
-    systemctl --user is-active bybit-ws-async > /dev/null 2>&1 || break
+    systemctl --user is-active bybit-ws > /dev/null 2>&1 || break
     sleep 1
 done
-systemctl --user is-active bybit-ws-async > /dev/null 2>&1 && {
+systemctl --user is-active bybit-ws > /dev/null 2>&1 && {
     echo "⚠️ SIGTERM не сработал — SIGKILL"
-    systemctl --user kill -s SIGKILL bybit-ws-async 2>/dev/null || true
+    systemctl --user kill -s SIGKILL bybit-ws 2>/dev/null || true
     sleep 2
 }
-systemctl --user start bybit-ws-async
+systemctl --user start bybit-ws
 sleep 5
 
 # Ждём первую запись health.txt от НОВОГО процесса: после рестарта файл держит
@@ -62,7 +62,7 @@ MAX_HEALTH_AGE=60
 echo "🐤 Canary: $MAX_CHECKS checks..."
 for i in $(seq 1 $MAX_CHECKS); do
     sleep 5
-    if ! systemctl --user is-active bybit-ws-async > /dev/null 2>&1; then
+    if ! systemctl --user is-active bybit-ws > /dev/null 2>&1; then
         echo "❌ Check $i: service NOT active"
         exit 1
     fi

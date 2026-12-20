@@ -11,7 +11,7 @@
 ## Что это
 
 Трейдинг-монитор Bybit фьючерсов. Стратегия: **Bollinger Grid** (LONG/SHORT).  
-Systemd-сервис `bybit-ws-async` (user unit, `ExecStart=/usr/bin/python3 -m bybit_ws.main_async`),
+Systemd-сервис `bybit-ws` (user unit, `ExecStart=/usr/bin/python3 -m bybit_ws.main_async`),
 RSS и прочие метрики — в `GET /metrics` (значение плавает, в доке не хранится), SQLite — SSOT.
 
 ## Живые числа — командами, не из доки
@@ -200,8 +200,8 @@ python3 -m bybit_ws.experiments.parallel_sandbox --symbol SOLUSDT --days 180 --n
 ## Запуск
 
 ```bash
-systemctl --user start bybit-ws-async     # старт
-systemctl --user status bybit-ws-async    # статус
+systemctl --user start bybit-ws     # старт
+systemctl --user status bybit-ws    # статус
 bash deploy.sh                             # деплой: чистота → logic → smoke → рестарт → canary
 python3 test_smoke.py                      # тесты: 52 проверки (PASS=52/FAIL=0)
 ```
@@ -260,7 +260,7 @@ bash verify.sh        # exit 0 = всё зелёное; exit 1 = есть FAIL
 **Ловушки, на которых уже спотыкались:**
 - Зависимости проверять **сервисным** интерпретатором из `ExecStart` (`/usr/bin/python3`), а не `.venv` — иначе «у меня работает».
 - `/positions`, `/balance`, `/risk` требуют Bearer-токен из `kv_store['rpc_auth_token']`; `401 Unauthorized` без токена — это НЕ поломка.
-- Рестарт: `systemctl --user restart bybit-ws-async`. SIGTERM обязан уложиться: простой — доли секунды, посреди цикла — до ~15с. Если systemd всё-таки добил через 90с (`Killed` в журнале) — это не «норма», а зависший цикл: смотреть, на какой стадии встал.
+- Рестарт: `systemctl --user restart bybit-ws`. SIGTERM обязан уложиться: простой — доли секунды, посреди цикла — до ~15с. Если systemd всё-таки добил через 90с (`Killed` в журнале) — это не «норма», а зависший цикл: смотреть, на какой стадии встал.
 - `deploy.sh` требует чистого дерева или `--force`.
 - После деплоя/рестарта: `bash verify.sh` — и только потом докладывать «работает».
 
@@ -289,7 +289,7 @@ curl -X POST http://127.0.0.1:8766/kill_switch -H "Authorization: Bearer ***" -H
 curl -X POST http://127.0.0.1:8766/emergency_close -H "Authorization: Bearer ***" -H "X-Emergency-Auth: <токен из .env>"
 
 # Сбросить LLM Circuit Breaker
-systemctl --user restart bybit-ws-async
+systemctl --user restart bybit-ws
 ```
 
 ## RPC-эндпоинты
@@ -365,8 +365,8 @@ systemctl --user restart bybit-ws-async
 - [ ] `curl -s http://127.0.0.1:8766/health` → alive
 - [ ] `grep Heartbeat ~/.local/share/bybit-ws/events.log | tail -1` → свежий
 - [ ] `bash deploy.sh`
-- [ ] `grep "MemoryDenyWriteExecute" deploy/bybit-ws-async.service` — должен быть закомментирован
-- [ ] `grep "TimeoutStopSec" deploy/bybit-ws-async.service` — должен быть =90 (страховка; graceful-путь — `is_shutdown()`, см. Systemd Pitfalls)
+- [ ] `grep "MemoryDenyWriteExecute" deploy/bybit-ws.service` — должен быть закомментирован
+- [ ] `grep "TimeoutStopSec" deploy/bybit-ws.service` — должен быть =90 (страховка; graceful-путь — `is_shutdown()`, см. Systemd Pitfalls)
 
 ## Systemd Pitfalls (v8.2, 04.08.2026)
 

@@ -111,13 +111,13 @@ print(r['result']['list'][0]['totalEquity'] if r['retCode']==0 else r)
 ```bash
 # Install as a systemd service
 mkdir -p ~/.config/systemd/user
-cp deploy/bybit-ws-async.service ~/.config/systemd/user/
+cp deploy/bybit-ws.service ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user enable --now bybit-ws-async
+systemctl --user enable --now bybit-ws
 
 # Check
-systemctl --user status bybit-ws-async    # active (running)
-journalctl --user -u bybit-ws-async -f   # view logs
+systemctl --user status bybit-ws    # active (running)
+journalctl --user -u bybit-ws -f   # view logs
 curl http://localhost:8766/health         # {"status":"alive"}
 ```
 
@@ -169,7 +169,7 @@ After confirming that everything works on testnet:
      base_url: "https://api.bybit.com"  # removed -testnet
    ```
 4. Update `.env` with the live keys
-5. Restart: `systemctl --user restart bybit-ws-async`
+5. Restart: `systemctl --user restart bybit-ws`
 
 ---
 
@@ -186,7 +186,7 @@ After confirming that everything works on testnet:
 
 ### What should I do if positions are not opened?
 1. Check: `curl localhost:8766/positions`
-2. Check the logs: `journalctl --user -u bybit-ws-async -n 50`
+2. Check the logs: `journalctl --user -u bybit-ws -n 50`
 3. Make sure the balance is > $30
 4. Check Circuit Breaker: `curl localhost:8766/risk`
 
