@@ -945,6 +945,69 @@ def _sizing_skip_message(sym: str, raw_score: float, normalized_score: float) ->
             f'(score={raw_score:.0f}/55, замок/депозит) — вход пропущен')
 
 
+def _ticker_lines_for(universe: list) -> dict:
+    """Строки тикера по всем символам универсума: CLI, затем REST-добор.
+
+    `bybit tickers` печатает только **топ-50 по обороту** (`bybit-fmt`
+    обрезает список), а универсум шире: из 46 символов строку получали 17,
+    остальные 29 выпадали ДО скоринга без единой строки в логе (20.12.2026:
+    `scan timings (17 симв)` при 46 в универсуме). Символ без строки = -inf
+    к шансу входа, хотя по данным он живой и ликвидный (AVAX, INJ, APT, ATOM…).
+
+    Добор идёт одним bulk-запросом `/v5/market/tickers?category=linear`
+    (отдаёт все символы биржи), формат строки — тот же, что печатает CLI,
+    поэтому `_parse_ticker_line` разбирает её без изменений.
+
+    Returns:
+        {symbol: ' строка тикера '} — только для символов из `universe`.
+    """
+    lines = {}
+    try:
+        r = safe_run([BYBIT_CLI, 'tickers'], timeout=15)
+        if r.returncode == 0:
+            for line in r.stdout.split('\n'):
+                for sym in universe:
+                    if sym in line:
+                        lines.setdefault(sym, line)
+                        break
+    except Exception as e:
+        log_event(f'⚠️ auto_entry tickers: {e}')
+
+    missing = [s for s in universe if s not in lines]
+    if not missing:
+        return lines
+
+    try:
+        from .api import bybit
+        resp = bybit('GET', '/v5/market/tickers?category=linear')
+        if not resp or resp.get('retCode') != 0:
+            log_event(f'⚠️ tickers REST-добор: {resp.get("retMsg") if resp else "нет ответа"} '
+                      f'— без строки {len(missing)} символов')
+            return lines
+        by_sym = {t['symbol']: t for t in resp['result'].get('list', [])}
+        filled = 0
+        for sym in missing:
+            t = by_sym.get(sym)
+            if not t:
+                continue
+            # Формат 1-в-1 как у `bybit tickers`: ранг, символ, цена, объём, оборот.
+            lines[sym] = (f'  1 {sym} ${float(t["lastPrice"]):<14.6f} '
+                          f'{float(t.get("volume24h", 0)):>12,.0f} '
+                          f'${float(t.get("turnover24h", 0)):>14,.0f}')
+            filled += 1
+        if filled:
+            log_event(f'📊 tickers: CLI дал {len(universe) - len(missing)}, '
+                      f'REST добрал {filled} из {len(missing)}')
+        still = [s for s in missing if s not in lines]
+        if still:
+            log_event(f'⛔ tickers: нет данных по {len(still)} симв: {", ".join(still[:10])}'
+                      f'{"…" if len(still) > 10 else ""} — они не сканируются')
+    except Exception as e:
+        log_event(f'⚠️ tickers REST-добор упал: {type(e).__name__}: {e} '
+                  f'— без строки {len(missing)} символов')
+    return lines
+
+
 def auto_entry_scan(positions):
     """Скрининг и авто-вход по 9-метричному скорингу (v4.0 + LSTM-режим 5.4)."""
     entries = []
@@ -976,23 +1039,16 @@ def auto_entry_scan(positions):
             log_event(f'⚠️ auto_entry: optuna min_score load: {type(e).__name__}: {e}')
     all_watch = scan_universe()
 
-    try:
-        r = safe_run([BYBIT_CLI, 'tickers'], timeout=15)
-        if r.returncode != 0:
-            return entries
-        ticker_lines = r.stdout.split('\n')
-    except Exception as e:
-        log_event(f'⚠️ auto_entry tickers: {e}')
-        return entries
+    # Строки тикера по ВСЕМУ универсуму (CLI топ-50 + REST-добор, см. _ticker_lines_for).
+    _tlines = _ticker_lines_for(all_watch)
 
     candidates = []
     for sym in all_watch:
         if sym in active:
             continue
-        for line in ticker_lines:
-            if sym in line:
-                candidates.append((sym, line))
-                break
+        line = _tlines.get(sym)
+        if line:
+            candidates.append((sym, line))
 
     _t0 = time.time()
     scored = []

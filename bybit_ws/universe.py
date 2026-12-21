@@ -10,12 +10,22 @@ from .config import Config
 from .constants import DATA_DIR, ORDERS_SNAPSHOT, POSITIONS_SNAPSHOT
 from .snapshot import load_json
 
-# Скан авто-входа (auto_entry.py)
+# Скан авто-входа (auto_entry.py) — 30 символов.
+# Отбор: оборот 24ч > $10M и НЕ tokenized-stock/ETF (SOXL, NVDA, QQQ, XAU, XAG,
+# SKHYNIX, SNDK — это акции и металлы на перпе, к крипто-BB-стратегии не относятся),
+# НЕ banned в Config().risk['banned_symbols'].
+# Расширено 21.12.2026 с 19 до 30: до этого `bybit tickers` отдавал только топ-50
+# по обороту, и символы вне него (INJ, APT, ATOM, AVAX…) молча выпадали до скоринга.
 AUTO_ENTRY_WATCH = [
+    # ядро (было)
     'BTCUSDT', 'ETHUSDT', 'LTCUSDT', 'XRPUSDT', 'ADAUSDT', 'DOGEUSDT',
     'NEARUSDT', 'SUIUSDT', 'WLDUSDT', 'LINKUSDT',
     'AAVEUSDT', 'AVAXUSDT', 'INJUSDT', 'ONDOUSDT', 'ARBUSDT',
     'ENAUSDT', 'FETUSDT', 'APTUSDT', 'ATOMUSDT',
+    # добавлено 21.12.2026 — по обороту > $10M
+    'SOLUSDT', 'HYPEUSDT', 'UNIUSDT', 'BNBUSDT', 'ALGOUSDT',
+    'XMRUSDT', 'TAOUSDT', 'TRUMPUSDT', '1000PEPEUSDT', 'EGLDUSDT',
+    'XLMUSDT',
 ]
 
 # Жидкое ядро для /scan (rpc.py:1395 читает WS-кеш по топ-50 оборота)
