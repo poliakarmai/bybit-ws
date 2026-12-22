@@ -144,8 +144,8 @@ def _round_tp_qty_price(sym: str, qty: float, price: float) -> tuple[float, floa
     """qty к qtyStep вниз, цена к tickSize — иначе Bybit отбивает TP
     (ONDO 22.12: qtyStep=1, tick=0.0001, а BB давал 8 знаков и дробный qty)."""
     try:
-        from .auto_tp import _get_qty_limits
         from .api import get_tick_size
+        from .auto_tp import _get_qty_limits
         step, min_qty = _get_qty_limits(sym)
         if not step or not min_qty:
             return qty, price  # лимитов нет — fail-open, поведение как раньше
