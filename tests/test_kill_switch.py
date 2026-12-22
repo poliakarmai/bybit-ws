@@ -16,24 +16,46 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _fresh_modules(monkeypatch):
-    """test_position_idx.py трогает sys.modules['bybit_ws.api'] на импорте —
-    после него атрибут bybit_ws.api в пакете может указывать на stub.
-    Переимпортируем api/risk_manager и патчим ОБА места: атрибут пакета и sys.modules.
+    """Дать тестам чистые модули api/risk_manager/alerts и вернуть снимок после.
+
+    Модули `bybit_ws.*` выкидываются из `sys.modules` и переимпортируются, иначе
+    `test_position_idx.py` оставляет в кеше stub. ЛОВУШКА: недостаточно удалить
+    только три атрибута пакета — на `bybit_ws` остаются атрибуты-сироты на все
+    ранее импортированные подмодули (`bybit_ws.auto_tp`, `partial_tp`, …). Тогда
+    следующий тест через `from bybit_ws import auto_tp` патчит СИРОТУ, а код
+    внутри `_round_tp_qty_price` делает `from .auto_tp import _get_qty_limits`
+    и через sys.modules получает свежий немоканный модуль → в CI без ключей
+    лимиты не читаются → fail-open → тест `test_partial_tp_rounding` падал
+    `assert 98.4 == 98.0`. Поэтому: снимок пакета целиком, чистка ВСЕХ
+    атрибутов-модулей, а в teardown — возврат снимка (чтобы сирот не получали
+    и тесты, идущие ПОСЛЕ kill_switch).
     """
     import importlib
 
     import bybit_ws
-    # выкидываем кеш пакета и sys.modules, чтобы получить настоящие модули
-    for k in list(sys.modules):
-        if k.startswith('bybit_ws.') and k != 'bybit_ws':
-            sys.modules.pop(k, None)
-    for attr in ('api', 'risk_manager', 'alerts'):
-        if attr in bybit_ws.__dict__:
-            del bybit_ws.__dict__[attr]
+
+    saved_modules = {k: v for k, v in sys.modules.items()
+                     if k.startswith('bybit_ws.') and k != 'bybit_ws'}
+    saved_attrs = {a: v for a, v in bybit_ws.__dict__.items()
+                   if getattr(v, '__name__', '').startswith('bybit_ws.')}
+    for k in saved_modules:
+        sys.modules.pop(k, None)
+    for attr in list(saved_attrs):
+        bybit_ws.__dict__.pop(attr, None)
+
     api_mod = importlib.import_module('bybit_ws.api')
     rm = importlib.import_module('bybit_ws.risk_manager')
     alerts_mod = importlib.import_module('bybit_ws.alerts')
-    yield (api_mod, rm, alerts_mod)
+    try:
+        yield (api_mod, rm, alerts_mod)
+    finally:
+        for attr in [a for a, v in list(bybit_ws.__dict__.items())
+                     if getattr(v, '__name__', '').startswith('bybit_ws.')]:
+            bybit_ws.__dict__.pop(attr, None)
+        for k in [k for k in sys.modules if k.startswith('bybit_ws.') and k != 'bybit_ws']:
+            sys.modules.pop(k, None)
+        sys.modules.update(saved_modules)
+        bybit_ws.__dict__.update(saved_attrs)
 
 
 # ── 1. cancel-all вызывается до закрытия ──────────────────────────────────
@@ -170,4 +192,24 @@ def test_kill_switch_escalates_on_orders_left(monkeypatch, _fresh_modules):
     assert result['orders_left'] == 1
     assert len(alerts) == 1
     assert 'KILL SWITCH VERIFY' in alerts[0][1]
+
+
+def test_fresh_modules_leaves_no_orphan_attrs():
+    """Страж split-brain: атрибут пакета обязан совпадать с sys.modules.
+
+    Дефект, который это ловит: фикстура чистила sys.modules, но оставляла на
+    `bybit_ws` атрибуты-сироты. Тогда `from bybit_ws import auto_tp` отдавал
+    сироту, monkeypatch бил по ней, а код (`from .auto_tp import …`) получал
+    из sys.modules свежий немоканный модуль → `test_partial_tp_rounding`
+    падал в CI `assert 98.4 == 98.0` (лимиты не читались, fail-open).
+    """
+    import importlib
+    import sys
+
+    import bybit_ws
+
+    for name in ('auto_tp', 'partial_tp', 'protections'):
+        mod = getattr(bybit_ws, name, None) or importlib.import_module(f'bybit_ws.{name}')
+        assert sys.modules.get(f'bybit_ws.{name}') is mod, (
+            f'bybit_ws.{name} — сирота: атрибут пакета не равен sys.modules')
 

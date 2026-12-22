@@ -30,6 +30,20 @@ from .file_utils import safe_json_write
 STATE_FILE = (os.environ.get('BYBIT_PROTECTIONS_STATE')
               or os.path.expanduser('~/.local/share/bybit-ws/protections.json'))
 
+
+def _state_file() -> str:
+    """Путь файла состояния, перечитанный из env В МОМЕНТ вызова.
+
+    `STATE_FILE` вычисляется при импорте, поэтому тест, который выставляет
+    `BYBIT_PROTECTIONS_STATE` через monkeypatch после импорта, писал бы и читал
+    боевой `~/.local/share/bybit-ws/protections.json`. Это не теория: pytest
+    импортирует `bybit_ws.protections` на сборке тестов раньше, чем
+    `monkeypatch.setenv`, и гейт `margin_for_strategy` оставался разомкнутым.
+    env — приоритет; `STATE_FILE`, изменённый тестом напрямую, тоже уважаем.
+    """
+    return (os.environ.get('BYBIT_PROTECTIONS_STATE')
+            or STATE_FILE)
+
 _DEFAULTS = {
     'enabled': True,
     'stop_limit': 6,
@@ -54,8 +68,9 @@ def _cfg() -> dict:
 def _load_state() -> dict:
     try:
         import json
-        if os.path.exists(STATE_FILE):
-            with open(STATE_FILE) as f:
+        path = _state_file()
+        if os.path.exists(path):
+            with open(path) as f:
                 data = json.load(f)
             if isinstance(data, dict):
                 return data
@@ -66,8 +81,9 @@ def _load_state() -> dict:
 
 def _save_state(state: dict) -> None:
     try:
-        os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
-        safe_json_write(STATE_FILE, state)
+        path = _state_file()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        safe_json_write(path, state)
     except Exception as e:
         log_event(f'⚠️ protections: состояние не сохранено: {e}')
 
