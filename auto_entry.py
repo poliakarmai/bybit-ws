@@ -303,6 +303,125 @@ def _parse_ticker_line(line: str) -> dict:
         return {}
 
 
+# ── Учёт входа по ФАКТУ исполнения (22.12.2026) ──
+# До этого запись в trade_history и дневной счётчик шли в момент ПОСТАНОВКИ
+# лимитки (retCode 0). Лимитка PostOnly живёт до 2ч и снимается по TTL:
+# 12 ордеров за 1.5 суток при 0 исполнений дали 6/6 дневного лимита и
+# остановили торговлю. Теперь постановка пишет только pending, а строка
+# входа рождается в settle_pending_entries() по факту fill.
+PENDING_ENTRIES = os.path.join(DATA_DIR, 'pending_entries.json')
+
+
+def _load_pending_entries() -> dict:
+    """pending-входы: orderLinkId -> контекст входа. Битый файл = пусто."""
+    try:
+        with open(PENDING_ENTRIES, encoding='utf-8') as f:
+            data = json.load(f)
+    except (FileNotFoundError, ValueError, OSError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_pending_entries(pending: dict) -> None:
+    try:
+        safe_json_write(PENDING_ENTRIES, pending)
+    except Exception as e:
+        log_event(f'⚠️ pending_entries: {type(e).__name__}: {e}')
+
+
+def add_pending_entry(order_link_id: str, payload: dict) -> None:
+    """Запомнить поставленную лимитку — вход запишется только по филлу."""
+    pending = _load_pending_entries()
+    pending[order_link_id] = payload
+    _save_pending_entries(pending)
+
+
+def order_rejected(state: dict) -> bool:
+    """Ордер, принятый с retCode 0, но отбитый биржей?
+
+    PostOnly-лимитка, которая пересекает спред, приходит с retCode 0 и тут же
+    отменяется: orderStatus=Cancelled, rejectReason=EC_PostOnlyWillTakeLiquidity
+    (ONDOUSDT 22.12.2026 00:01:04). Раньше это писалось как «Авто-вход».
+    """
+    if not isinstance(state, dict) or not state:
+        return False
+    if state.get('rejectReason'):
+        return True
+    return (state.get('orderStatus') == 'Cancelled'
+            and float(state.get('cumExecQty') or 0) <= 0)
+
+
+def _order_state(symbol: str, order_id: str = '', order_link_id: str = '') -> dict:
+    """Статус ордера с биржи: realtime (New/Cancelled), иначе history (Filled)."""
+    q = f'&orderId={order_id}' if order_id else (f'&orderLinkId={order_link_id}' if order_link_id else '')
+    for base in ('/v5/order/realtime', '/v5/order/history'):
+        r = bybit('GET', f'{base}?category=linear&symbol={symbol}{q}')
+        if not isinstance(r, dict) or r.get('retCode') != 0:
+            continue
+        lst = (r.get('result') or {}).get('list') or []
+        if lst:
+            return lst[0]
+    return {}
+
+
+def settle_pending_entries(now_ts: float | None = None) -> list:
+    """Сверить pending-входы с биржей: fill → trade_history, cancel → мимо.
+
+    Дневной счётчик входов растёт только здесь — по исполненному ордеру,
+    а не по постановке. Возвращает список сообщений для лога.
+    """
+    pending = _load_pending_entries()
+    if not pending:
+        return []
+    now_ts = time.time() if now_ts is None else now_ts
+    msgs, keep = [], {}
+    for link, p in pending.items():
+        sym = p.get('symbol')
+        if not sym:
+            continue
+        state = _order_state(sym, order_link_id=link)
+        exec_qty = float((state or {}).get('cumExecQty') or 0)
+        avg = float((state or {}).get('avgPrice') or 0)
+        status = (state or {}).get('orderStatus') or ''
+        if exec_qty > 0 and avg > 0:
+            try:
+                from bybit_ws.state_db import db as sync_db
+                sync_db.record_entry(
+                    symbol=sym, side=p.get('side', 'Buy'),
+                    strategy=p.get('strategy', 'bollinger_grid'),
+                    entry_price=avg, size=exec_qty,
+                    bb_pct=p.get('bb_pct'), rsi=p.get('rsi'),
+                    entry_reason=p.get('entry_reason'), score=p.get('score'),
+                    regime=p.get('regime'), funding=p.get('funding'),
+                    confluence=p.get('confluence'),
+                )
+                sync_db.save_entry_diagnostic(
+                    sym, p.get('side', 'Buy'),
+                    bb_pct=p.get('bb_pct'), rsi=p.get('rsi'),
+                    entry_reason=p.get('entry_reason'), score=p.get('score'),
+                    min_score=p.get('min_score'), regime=p.get('regime'),
+                    funding=p.get('funding'), confluence=p.get('confluence'),
+                    leverage=p.get('leverage'), margin=p.get('margin'),
+                )
+            except Exception as e:
+                log_event(f'⚠️ settle {sym}: запись входа: {type(e).__name__}: {e}')
+            _count_today_entries()
+            _daily_entries['count'] = int(_daily_entries.get('count', 0)) + 1
+            msgs.append(f'✅ Вход подтверждён: {sym} {exec_qty} шт @ ${avg} ({link})')
+            continue
+        if status in ('Cancelled', 'Rejected', 'Deactivated'):
+            reason = (state or {}).get('cancelType') or (state or {}).get('rejectReason') or 'cancelled'
+            msgs.append(f'⚪ Лимитка {sym} снята без исполнения ({reason}) — вход не зачтён')
+            continue
+        if now_ts - float(p.get('ts') or 0) > 24 * 3600:
+            msgs.append(f'⚠️ Лимитка {sym} старше 24ч — убрана из pending')
+            continue
+        keep[link] = p
+    if msgs or keep != pending:
+        _save_pending_entries(keep)
+    return msgs
+
+
 def _open_entry_symbols() -> set:
     """Символы с уже висящей лимиткой на вход (снапшот orders.json)."""
     try:
@@ -1012,6 +1131,13 @@ def auto_entry_scan(positions):
     """Скрининг и авто-вход по 9-метричному скорингу (v4.0 + LSTM-режим 5.4)."""
     entries = []
 
+    # ── Сверка прошлых лимиток: вход пишется только по факту исполнения ──
+    try:
+        for _msg in settle_pending_entries():
+            log_event(_msg)
+    except Exception as e:
+        log_event(f'⚠️ settle_pending_entries: {type(e).__name__}: {e}')
+
     # ── Фаза 5.4: проверка режимного флага LONG ──
     from . import REGIME_LONG_ENABLED
     if not REGIME_LONG_ENABLED:
@@ -1480,12 +1606,23 @@ def auto_entry_scan(positions):
             # PostOnly: вход только maker-ом (0.02% вместо 0.055%). Если ордер
             # пересекает спред, биржа его отклоняет — вход теряется, а не
             # оплачивается taker-комиссией. Замер: fee_stats.py
+            _entry_link = f'ae_{sym.lower()}_{int(time.time())}'
             result = place_order(sym, 'Buy', 'Limit', qty, price,
                                  position_idx=idx, time_in_force='PostOnly',
-                                 order_link_id=f'ae_{sym.lower()}_{int(time.time())}')
+                                 order_link_id=_entry_link)
             if result and result.get('retCode') != 0:
                 log_event(f'⛔ POST-ONLY LONG {sym}: {result.get("retMsg", "?")} — вход не открыт')
-            if result and result.get('retCode') == 0:
+            _entered = bool(result and result.get('retCode') == 0)
+            if _entered:
+                # retCode 0 ≠ ордер жив: PostOnly, пересекающий спред, биржа
+                # отбивает сразу (orderStatus=Cancelled, rejectReason=…).
+                _oid = ((result.get('result') or {}).get('orderId') or '')
+                _st = _order_state(sym, order_id=_oid) if _oid else {}
+                if order_rejected(_st):
+                    log_event(f'⛔ POST-ONLY LONG {sym}: '
+                              f'{_st.get("rejectReason") or "Cancelled"} — вход не открыт')
+                    _entered = False
+            if _entered:
                 # режим символа запоминаем по факту принятого ордера
                 learn_position_idx(sym, idx)
                 # ── Сверка фактического плеча (mismatch → алерт) ──
@@ -1510,9 +1647,12 @@ def auto_entry_scan(positions):
                 # Алерт входа шлёт main_async после risk_check (add_alert + send_telegram_alert).
                 # Не дублировать здесь: до risk-гейта алерт соврёт, если вход заблокируют.
                 log_event(f'Авто-вход {sym} @ ${price:.4f} score={s["score"]} BB={s["bb_pos"]:.0f}%')
-                # ── v8.1: запись контекста входа в trade_history ──
+                # ── Вход в trade_history — только по факту исполнения ──
+                # (settle_pending_entries в начале следующего скана).
+                # Здесь — pending: лимитка может сняться по TTL, и тогда
+                # «входа» не было; до 22.12 запись шла по постановке и
+                # накручивала 6/6 дневного лимита при нуле исполнений.
                 try:
-                    from bybit_ws.state_db import db as sync_db
                     entry_reason = f'score={s.get("score")}/{s.get("max_score")} BB={s.get("bb_pos"):.0f}%'
                     if 'mtf' in s:
                         entry_reason += f' MTF={s["mtf"]["confluence"]}/3'
@@ -1520,35 +1660,18 @@ def auto_entry_scan(positions):
                         entry_reason += f' regime={regime_name}'
                     if ensemble_decision:
                         entry_reason += f' RL={ensemble_decision}'
-                    sync_db.record_entry(
-                        symbol=sym, side='Buy', strategy='bollinger_grid',
-                        entry_price=price, size=qty,
-                        bb_pct=s.get('bb_pos'), rsi=s.get('rsi'),
-                        entry_reason=entry_reason,
-                        score=s.get('score'),
-                        regime=regime_name,
-                        funding=s.get('funding'),
-                        confluence=(s.get('mtf') or {}).get('confluence'),
-                    )
-                    # Persist diagnostics for retrieval when trade closes
-                    sync_db.save_entry_diagnostic(
-                        sym, 'Buy',
-                        bb_pct=s.get('bb_pos'),
-                        rsi=s.get('rsi'),
-                        entry_reason=entry_reason,
-                        score=s.get('score'),
-                        min_score=s.get('max_score'),
-                        regime=regime_name,
-                        funding=s.get('funding'),
-                        confluence=(s.get('mtf') or {}).get('confluence'),
-                        leverage=lev,
-                        margin=margin,
-                    )
+                    add_pending_entry(_entry_link, {
+                        'symbol': sym, 'side': 'Buy', 'strategy': 'bollinger_grid',
+                        'price': price, 'qty': qty,
+                        'bb_pct': s.get('bb_pos'), 'rsi': s.get('rsi'),
+                        'entry_reason': entry_reason, 'score': s.get('score'),
+                        'min_score': s.get('max_score'), 'regime': regime_name,
+                        'funding': s.get('funding'),
+                        'confluence': (s.get('mtf') or {}).get('confluence'),
+                        'leverage': lev, 'margin': margin, 'ts': time.time(),
+                    })
                 except Exception as e:
-                    log_event(f'⚠️ entry telemetry failed for {sym}: {e}')
-                # Инкремент дневного счётчика входов (anti-overtrading)
-                _count_today_entries()
-                _daily_entries['count'] += 1
+                    log_event(f'⚠️ entry pending failed for {sym}: {e}')
                 # ── Canary: маркируем вход для последующего матчинга при закрытии ──
                 try:
                     from bybit_ws.journal.self_learn import (
