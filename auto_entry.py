@@ -1048,6 +1048,50 @@ def _entry_level_price(bb2: dict, discount: float, cur: float,
     return round(level, 4), False
 
 
+def post_only_safe_price(price: float, bid: float) -> float:
+    """PostOnly-лимитка на покупку не может стоять выше лучшего бида.
+
+    `_entry_level_price` двигает уровень только ВНИЗ (когда он глубоко под
+    рынком). Обратный случай — цена ушла ниже нижней BB (bb_pos < 0): уровень
+    `lower × discount` оказывается ВЫШЕ рынка, и PostOnly-ордер биржа отбивает
+    мгновенно (ONDOUSDT 22.12.2026 00:01:04: лимит $0.1505 при рынке $0.146,
+    rejectReason=EC_PostOnlyWillTakeLiquidity). Клампим к биду.
+    """
+    if bid > 0 and price >= bid:
+        return round(bid, 4 if bid >= 1 else 6)
+    return price
+
+
+_TICKER_CACHE: dict = {'ts': 0.0, 'map': {}}
+_TICKER_TTL = 15.0
+
+
+def _live_bid(sym: str) -> float:
+    """Живой рынок: bid1Price (фолбэк lastPrice), bulk-снимок раз в 15с.
+
+    bb2['cur'] — закрытие дневной свечи на момент запроса: на быстром сливе
+    он отстаёт от рынка, и лимитка встаёт выше него. Возвращает 0.0, если
+    тикер не получен (тогда caller падает на bb2['cur']).
+    """
+    global _TICKER_CACHE
+    now = time.time()
+    if not _TICKER_CACHE['map'] or now - _TICKER_CACHE['ts'] > _TICKER_TTL:
+        r = bybit('GET', '/v5/market/tickers?category=linear')
+        if isinstance(r, dict) and r.get('retCode') == 0:
+            _TICKER_CACHE = {'ts': now,
+                             'map': {t.get('symbol'): t
+                                     for t in (r.get('result') or {}).get('list') or []}}
+    t = _TICKER_CACHE['map'].get(sym) or {}
+    for field in ('bid1Price', 'lastPrice'):
+        try:
+            v = float(t.get(field) or 0)
+        except (TypeError, ValueError):
+            v = 0.0
+        if v > 0:
+            return v
+    return 0.0
+
+
 def _sizing_skip_message(sym: str, raw_score: float, normalized_score: float) -> str:
     """Сообщение о пропуске входа из-за нулевой маржи (никогда не пустое).
 
@@ -1326,12 +1370,22 @@ def auto_entry_scan(positions):
                 _atr_level = float(_get_atr_d(sym, 'D') or 0)
             except Exception:
                 _atr_level = 0.0
+            # Живой рынок для потолка: bb2['cur'] — закрытие дневной свечи на
+            # момент запроса, на сливе он отстаёт и лимитка встаёт выше рынка
+            # (ONDO 22.12: PostOnly-режект). Клампим к биду — PostOnly не пересекает.
+            _bid = _live_bid(sym)
+            _ref_cur = _bid or bb2.get('cur')
             price, _capped = _entry_level_price(
-                bb2, discount, bb2.get('cur'), _atr_level,
+                bb2, discount, _ref_cur, _atr_level,
                 float(os.getenv('BYBIT_ENTRY_MAX_SLIP', '0.03')))
+            _safe = post_only_safe_price(price, _bid)
+            if _safe != price:
+                log_event(f'📍 POST-ONLY CAP {sym}: уровень ${price:.4f} → '
+                          f'${_safe:.4f} (выше бида ${_bid:.4f})')
+                price = _safe
             if _capped:
                 log_event(f'📍 ENTRY CAP {sym}: уровень ${bb2["lower"] * discount:.4f} → '
-                          f'${price:.4f} (ближе к рынку ${bb2.get("cur")}, '
+                          f'${price:.4f} (ближе к рынку ${_ref_cur}, '
                           f'предел 3%/1 ATR)')
             # плечо берём из того же источника, что apply_entry_leverage ниже:
             # литерал 3 расходился с конфигом при смене leverage
