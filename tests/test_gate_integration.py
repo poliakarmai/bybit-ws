@@ -91,6 +91,14 @@ def scan(monkeypatch, tmp_path):
     # state.db мимо tmp_path: +7 строк на прогон файла.
     from bybit_ws import state_db
     monkeypatch.setattr(state_db, 'db', state_db.StateDB(str(tmp_path / 'state.db')))
+    # pending-входы (постановка лимитки) — тоже в tmp: без подмены успешный
+    # путь входа писал боевой pending_entries.json (SOLUSDT 0.745 из фикстуры).
+    monkeypatch.setattr(ae, 'PENDING_ENTRIES', str(tmp_path / 'pending_entries.json'))
+    # A/B-трекер открывает СВОЁ соединение по bybit_ws.ab_test.DB_PATH (не через
+    # синглтон state_db.db) — без подмены успешный путь входа добавлял строку
+    # в боевую ab_results (+28 840 байт WAL на прогон).
+    import bybit_ws.ab_test as ab_test
+    monkeypatch.setattr(ab_test, 'DB_PATH', str(tmp_path / 'state.db'))
 
     logs = []
     orders = []

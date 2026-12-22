@@ -100,3 +100,37 @@ def test_scan_fixture_uses_temporary_state_db(scan):
         f'state_db.db указывает на {path}, а не на tmp_path {scan.tmp_path} — '
         'фикстура scan не изолирует БД'
     )
+
+PROD_PENDING = os.path.join(constants.DATA_DIR, 'pending_entries.json')
+
+
+def _pending_state():
+    """Содержимое боевого pending-файла (None, если не существует)."""
+    if not os.path.exists(PROD_PENDING):
+        return None
+    with open(PROD_PENDING, 'rb') as f:
+        return f.read()
+
+
+def test_auto_entry_scan_does_not_write_prod_pending(prod_db, scan):
+    """Постановка лимитки не должна писать боевой pending_entries.json.
+
+    Дефект 22.12.2026: успешный путь auto_entry_scan (place_order — заглушка)
+    записал в боевой pending_entries.json две фикстурные записи SOLUSDT @0.745 —
+    там же, где теперь лежит учёт входа по факту исполнения.
+    """
+    before = _pending_state()
+    scan.ae.auto_entry_scan({})
+    after = _pending_state()
+    assert after == before, (
+        'auto_entry_scan пишет в боевой pending_entries.json мимо tmp_path: '
+        f'{after!r:.200}'
+    )
+
+
+def test_scan_fixture_uses_temporary_pending(scan):
+    """Позитивный контроль: pending-путь у фикстуры scan — в tmp_path."""
+    assert os.path.abspath(scan.ae.PENDING_ENTRIES).startswith(
+        os.path.abspath(str(scan.tmp_path))), (
+        f'PENDING_ENTRIES={scan.ae.PENDING_ENTRIES} не в tmp_path — фикстура не изолирует pending'
+    )
