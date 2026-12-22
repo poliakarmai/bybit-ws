@@ -128,6 +128,36 @@ def calculate_split(
     return middle_frac, upper_frac
 
 
+def _to_step(value: float, step: float, up: bool = False) -> float:
+    """Округлить value к шагу биржи (qtyStep/тик), без float-хвостов."""
+    from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
+    if not step or value <= 0:
+        return value
+    s = Decimal(str(step))
+    steps = (Decimal(str(value)) / s).to_integral_value(
+        rounding=ROUND_HALF_UP if up else ROUND_DOWN
+    )
+    return float(steps * s)
+
+
+def _round_tp_qty_price(sym: str, qty: float, price: float) -> tuple[float, float]:
+    """qty к qtyStep вниз, цена к tickSize — иначе Bybit отбивает TP
+    (ONDO 22.12: qtyStep=1, tick=0.0001, а BB давал 8 знаков и дробный qty)."""
+    try:
+        from .auto_tp import _get_qty_limits
+        from .api import get_tick_size
+        step, min_qty = _get_qty_limits(sym)
+        if not step or not min_qty:
+            return qty, price  # лимитов нет — fail-open, поведение как раньше
+        tick = get_tick_size(sym) or 0.0
+        q = _to_step(qty, step)
+        if q < min_qty:
+            return 0.0, price
+        return q, _to_step(price, tick, up=True) if tick else price
+    except Exception:
+        return qty, price
+
+
 def check_partial_tp(positions=None) -> list[str]:
     """
     Проверяет все открытые позиции и корректирует TP-сплит.
@@ -198,18 +228,18 @@ def check_partial_tp(positions=None) -> list[str]:
         # Раньше порядок был обратный — сбой между шагами оставлял позицию без TP
         # (аудит 10.11). ponytail: на секунду в стакане висят два набора reduce-only
         # TP; если оба сработают, второй биржа урежет по остатку позиции.
-        mid_qty = pos_size * new_mid
-        up_qty = pos_size * new_up
+        mid_qty, mid_price = _round_tp_qty_price(sym, pos_size * new_mid, bb["sma"])
+        up_qty, up_price = _round_tp_qty_price(sym, pos_size * new_up, bb["upper"])
 
         new_orders = []
         try:
             if mid_qty > 0:
                 new_orders.append(place_order(
-                    sym, "Sell", "Limit", mid_qty, bb["sma"], reduce_only=True,
+                    sym, "Sell", "Limit", mid_qty, mid_price, reduce_only=True,
                     position_idx=pos.get("positionIdx", 0)))
             if up_qty > 0:
                 new_orders.append(place_order(
-                    sym, "Sell", "Limit", up_qty, bb["upper"], reduce_only=True,
+                    sym, "Sell", "Limit", up_qty, up_price, reduce_only=True,
                     position_idx=pos.get("positionIdx", 0)))
         except Exception as e:
             log_event(f'⚠️ partial_tp {sym}: новые TP не выставлены ({e}) — старые оставлены')
@@ -223,7 +253,15 @@ def check_partial_tp(positions=None) -> list[str]:
                         cancel_order(sym, oid)
                     except Exception as e:
                         log_event(f'⚠️ partial_tp {sym}: не удалось снять новый TP {oid}: {e}')
-            log_event(f'⚠️ partial_tp {sym}: биржа не приняла новые TP — старые оставлены')
+            _why = '; '.join(
+                f"retCode={o.get('retCode')} {o.get('retMsg') or o.get('rejectReason') or ''}".strip()
+                for o in new_orders if isinstance(o, dict) and o.get('retCode') != 0
+            )
+            _err = '; '.join(
+                f"{o.get('retCode')}:{(o.get('retMsg') or o.get('rejectReason') or '')[:80]}"
+                for o in new_orders if isinstance(o, dict) and o.get('retCode') != 0
+            ) or 'retCode!=0'
+            log_event(f'⚠️ partial_tp {sym}: биржа не приняла новые TP ({_err}) — старые оставлены')
             continue
 
         for o in tp_orders:

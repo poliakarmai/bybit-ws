@@ -76,7 +76,6 @@ from .unified_sl import manage_sl
 SHUTDOWN = False
 SHUTDOWN_EVENT: asyncio.Event | None = None
 _shutdown_logged = False
-MEAN_REVERT_ENABLED = False  # отключено 01.08.2026
 MEAN_REVERT_ENABLED = False  # отключено 01.08.2026 — BB%=0-5% на падающем рынке не работает
 
 
