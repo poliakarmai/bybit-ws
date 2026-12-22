@@ -140,7 +140,7 @@ def main():
         if not series or not entry_limit:
             continue
         if a.dedupe_day:
-            key = (symbol, dt.datetime.fromtimestamp(ts, dt.timezone.utc).date())
+            key = (symbol, dt.datetime.fromtimestamp(ts, dt.UTC).date())
             if key in seen:
                 continue
             seen.add(key)

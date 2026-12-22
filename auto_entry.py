@@ -888,7 +888,8 @@ def _entry_stop_distance(entry: float, atr: float, leverage: float) -> float:
     «стоп» 1.845) и уровни LONG нарушаются на здоровом плане.
     """
     try:
-        from .unified_sl import LIQ_SAFETY as _liq_safety, _sl_params
+        from .unified_sl import LIQ_SAFETY as _liq_safety
+        from .unified_sl import _sl_params
         mult, lo, hi = _sl_params()
     except Exception:                     # unified_sl недоступен — дефолты того же контракта
         mult, lo, hi, _liq_safety = 1.5, 0.03, 0.10, 0.8
@@ -1345,7 +1346,8 @@ def auto_entry_scan(positions):
             # лот в «сверх 5% от equity» и вход режется целиком (лог CONC BLOCK
             # 18.12: $7.5 / $85 при min_margin $5 → 0 сделок).
             try:
-                from .position_sizing import _FB_MIN_MARGIN, _p as _ps_p, get_deposit
+                from .position_sizing import _FB_MIN_MARGIN, get_deposit
+                from .position_sizing import _p as _ps_p
                 from .risk_manager import (
                     MAX_RISK_PER_SYMBOL_PCT,
                     cap_margin_by_concentration,

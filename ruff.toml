@@ -9,6 +9,7 @@
 # в линт не берём.
 exclude = [
     "gridsignal-bot.py",
+    "bybit_ws/gridsignal-bot.py",  # симлинк на тот же legacy-файл (иначе F821 считается дважды)
 ]
 
 [lint]

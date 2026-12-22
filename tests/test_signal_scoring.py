@@ -11,7 +11,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from bybit_ws import signal_scoring as ss
 
-
 # ── LONG: ручной расчёт ──
 # BTC (tier S=10), bb_pos=15 → bb 12, turnover 600M → vol 10, streak 4 → 8,
 # w=40,m=45 → wm 5, funding 1e-5 → 5, width 5 → vola 5, quality 0.75 → 4, rsi 22 → 5

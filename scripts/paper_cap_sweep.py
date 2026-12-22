@@ -23,10 +23,8 @@ SL = clamp(1.5×ATR, 3%, 10%), TP = middle BB дня сигнала, гориз�
 """
 import datetime as dt
 import json
-import math
 import os
 import re
-import sys
 import time
 import urllib.parse
 import urllib.request
@@ -154,7 +152,7 @@ def main():
         rs = [v[1] for v in closed if v[1] is not None]
         wr = round(100 * sum(1 for r in rs if r > 0) / len(rs), 1) if rs else None
         avg = round(sum(rs) / len(rs), 3) if rs else None
-        print(f'{n:18s} {len(filled):6d} {len(closed):6d} {str(wr):>6s} {str(avg):>7s}')
+        print(f'{n:18s} {len(filled):6d} {len(closed):6d} {wr!s:>6s} {avg!s:>7s}')
 
 
 if __name__ == '__main__':

@@ -20,9 +20,7 @@ for p in (str(ROOT), str(_TESTS)):
         sys.path.insert(0, p)
 
 import pytest
-
 from test_gate_integration import scan  # noqa: F401 — фикстура
-
 
 # ── чистые хелперы ─────────────────────────────────────────────
 

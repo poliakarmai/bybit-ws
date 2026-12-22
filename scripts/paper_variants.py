@@ -68,7 +68,7 @@ def daily_stats(symbol, ts):
     res = api('/v5/market/kline', {
         'category': 'linear', 'symbol': symbol, 'interval': 'D', 'limit': '120',
     })
-    rows = sorted(((int(x[0]), float(x[2]), float(x[3]), float(x[4])) for x in res.get('list', [])))
+    rows = sorted((int(x[0]), float(x[2]), float(x[3]), float(x[4])) for x in res.get('list', []))
     rows = [r for r in rows if r[0] < day_end * 1000]  # r[0] в миллисекундах, day_end — в секундах
     if len(rows) < 25:
         return None
@@ -95,7 +95,7 @@ def h1_bars(symbol, start_ms):
         lst = res.get('list', [])
         if not lst:
             break
-        rows = sorted(((int(x[0]), float(x[2]), float(x[3])) for x in lst))  # ts, high, low
+        rows = sorted((int(x[0]), float(x[2]), float(x[3])) for x in lst)  # ts, high, low
         out += rows
         nxt = rows[-1][0] + 3600000
         if nxt <= cur:

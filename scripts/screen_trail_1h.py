@@ -14,8 +14,8 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from scripts.screen_bounce_confirm import atr_series, bb_series, load_bars  # noqa: E402
-from scripts.screen_ttl_fill import DAYS, load_1h  # noqa: E402
+from scripts.screen_bounce_confirm import atr_series, bb_series, load_bars
+from scripts.screen_ttl_fill import DAYS, load_1h
 
 HORIZON_H = 120
 TTL_H = 24

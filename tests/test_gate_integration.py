@@ -73,23 +73,25 @@ def scan(monkeypatch, tmp_path):
     """
     ae = pytest.importorskip('bybit_ws.auto_entry')
     import bybit_ws
-    import bybit_ws.auto_tp as auto_tp
-    import bybit_ws.chase_guard as chase_guard
-    import bybit_ws.entry_judge as entry_judge
-    import bybit_ws.orderbook_filter as orderbook_filter
-    import bybit_ws.position_sizing as position_sizing
-    import bybit_ws.risk_manager as risk_manager
-    import bybit_ws.trade_limits as trade_limits
-    import bybit_ws.volume_filter as volume_filter
-    import bybit_ws.volatility_filter as volatility_filter
-    from bybit_ws.journal import self_learn
 
     # БД — во временном каталоге: auto_entry.py импортирует `db` внутри функции
     # (`from bybit_ws.state_db import db as sync_db`), поэтому подмена атрибута
     # модуля перекрывает боевой синглтон. Без подмены полный успешный путь входа
     # (place_order — заглушка) писал «фантомные открытые позиции» в боевую
     # state.db мимо tmp_path: +7 строк на прогон файла.
-    from bybit_ws import state_db
+    from bybit_ws import (
+        auto_tp,
+        chase_guard,
+        entry_judge,
+        orderbook_filter,
+        position_sizing,
+        risk_manager,
+        state_db,
+        trade_limits,
+        volatility_filter,
+        volume_filter,
+    )
+    from bybit_ws.journal import self_learn
     monkeypatch.setattr(state_db, 'db', state_db.StateDB(str(tmp_path / 'state.db')))
     # pending-входы (постановка лимитки) — тоже в tmp: без подмены успешный
     # путь входа писал боевой pending_entries.json (SOLUSDT 0.745 из фикстуры).
@@ -97,7 +99,7 @@ def scan(monkeypatch, tmp_path):
     # A/B-трекер открывает СВОЁ соединение по bybit_ws.ab_test.DB_PATH (не через
     # синглтон state_db.db) — без подмены успешный путь входа добавлял строку
     # в боевую ab_results (+28 840 байт WAL на прогон).
-    import bybit_ws.ab_test as ab_test
+    from bybit_ws import ab_test
     monkeypatch.setattr(ab_test, 'DB_PATH', str(tmp_path / 'state.db'))
 
     logs = []
@@ -127,7 +129,7 @@ def scan(monkeypatch, tmp_path):
         'breakdown': 'bb15+vol10', 'cur': PRICE, 'rsi': 30,
     })
     monkeypatch.setattr(ae, '_filter_by_mtf_confluence', lambda scored, d: scored)
-    monkeypatch.setattr(ae, '_load_cooldown', lambda: {})
+    monkeypatch.setattr(ae, '_load_cooldown', dict)
     monkeypatch.setattr(ae, '_open_entry_symbols', lambda: set())
     monkeypatch.setattr(ae, '_get_symbol_param', lambda sym, key, default: default)
     monkeypatch.setattr(ae, '_calc_rsi', lambda sym, period=14: 30)
@@ -166,7 +168,7 @@ def scan(monkeypatch, tmp_path):
     monkeypatch.setattr(self_learn, 'pick_bandit_params', lambda r: (None, 0))
 
     # гейт: реальный модуль нужен для проверки сборки плана; состояние — правками
-    import bybit_ws.gate as gate
+    from bybit_ws import gate
     monkeypatch.setenv('TRADE_GATE_KILL_SWITCH', str(tmp_path / 'KILL'))
     monkeypatch.setattr(position_sizing, 'get_atr', lambda sym, iv='D', **k: ATR)
     monkeypatch.setattr(position_sizing, 'get_deposit', lambda: state['capital'])

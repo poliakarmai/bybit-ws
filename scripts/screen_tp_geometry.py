@@ -21,7 +21,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from scripts.screen_bounce_confirm import atr_series, bb_series, load_bars  # noqa: E402
+from scripts.screen_bounce_confirm import atr_series, bb_series, load_bars
 
 HORIZON = 20
 
@@ -38,9 +38,7 @@ def evaluate(bars, i, entry, sl_pct, tp_kind, tp_mid, tp_upper, atr, atr_mult=1.
         tp = entry + float(tp_kind[:-1]) * r_unit
     elif tp_kind == 'partial':
         tp = tp_mid
-    elif tp_kind == 'sl_only':
-        tp = None
-    elif tp_kind == 'trail':
+    elif tp_kind == 'sl_only' or tp_kind == 'trail':
         tp = None
 
     high_water = entry

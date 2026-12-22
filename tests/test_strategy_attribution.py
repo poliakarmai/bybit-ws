@@ -12,6 +12,7 @@ from bybit_ws.manual_positions import (
     strategy_by_link,
 )
 
+
 # Контракт один: два списка префиксов обязаны совпадать в ОБЕ стороны.
 # Если кто-то добавит префикс только в один — тест падает здесь, а не в проде.
 def test_prefix_tables_are_equal():

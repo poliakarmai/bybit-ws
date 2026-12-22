@@ -86,7 +86,7 @@ def test_record_call_returns_path(cal):
 # ── 2. резолв ────────────────────────────────────────────────────────────
 def test_resolve_win(cal):
     cal.record_call(_call(ts='2026-11-01T00:00:00'))
-    bars_fn = lambda sym: _bars(  # noqa: E731
+    bars_fn = lambda sym: _bars(
         ('2026-10-31T00:00:00', 0.75, 0.76, 0.74, 0.745),   # ДО вызова — игнор
         ('2026-11-02T00:00:00', 0.75, 0.92, 0.74, 0.90),    # цель 0.90 задета
     )
@@ -99,7 +99,7 @@ def test_resolve_win(cal):
 
 def test_resolve_loss_stop_before_target(cal):
     cal.record_call(_call(ts='2026-11-01T00:00:00'))
-    bars_fn = lambda sym: _bars(  # noqa: E731
+    bars_fn = lambda sym: _bars(
         ('2026-11-02T00:00:00', 0.75, 0.76, 0.65, 0.70),   # лой 0.65 < стоп 0.66
         ('2026-11-03T00:00:00', 0.70, 0.95, 0.70, 0.92),
     )
@@ -112,7 +112,7 @@ def test_resolve_loss_stop_before_target(cal):
 def test_resolve_both_in_same_bar_is_loss(cal):
     """Стоп и цель в одном баре — неизвестен порядок, считаем loss (консервативно)."""
     cal.record_call(_call(ts='2026-11-01T00:00:00'))
-    bars_fn = lambda sym: _bars(  # noqa: E731
+    bars_fn = lambda sym: _bars(
         ('2026-11-02T00:00:00', 0.75, 0.95, 0.60, 0.80),
     )
     cal.resolve_calls(bars_fn)
@@ -123,7 +123,7 @@ def test_resolve_both_in_same_bar_is_loss(cal):
 def test_resolve_expired_after_horizon(cal):
     cal.record_call(_call(ts='2026-11-01T00:00:00'))
     # ни стопа, ни цели; горизонт 3 дня → третий бар закрывает окно
-    bars_fn = lambda sym: _bars(  # noqa: E731
+    bars_fn = lambda sym: _bars(
         ('2026-11-02T00:00:00', 0.75, 0.76, 0.74, 0.755),
         ('2026-11-03T00:00:00', 0.75, 0.77, 0.74, 0.76),
         ('2026-11-04T00:00:00', 0.76, 0.78, 0.75, 0.77),   # +3 дня → expired
@@ -151,7 +151,7 @@ def test_resolve_is_idempotent(cal):
 def test_resolve_short_symmetric(cal):
     cal.record_call(_call(side='short', entry=0.745, stop=0.86, target=0.62,
                           ts='2026-11-01T00:00:00'))
-    bars_fn = lambda sym: _bars(  # noqa: E731
+    bars_fn = lambda sym: _bars(
         ('2026-11-02T00:00:00', 0.75, 0.76, 0.60, 0.63),
     )
     cal.resolve_calls(bars_fn)

@@ -22,10 +22,9 @@ sys.path.insert(0, os.path.dirname(_TESTS_DIR))   # repo root: пакет bybit_
 sys.path.insert(0, _TESTS_DIR)                    # соседний тест-модуль
 
 import pytest
+from test_gate_integration import scan  # noqa: F401  — фикстура, не тест
 
 from bybit_ws import constants
-
-from test_gate_integration import scan  # noqa: F401  — фикстура, не тест
 
 PROD_DB = os.path.join(constants.DATA_DIR, 'state.db')
 

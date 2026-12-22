@@ -372,8 +372,8 @@ def test_cli_no_go_exit_2():
 # ── 16. изоляция модуля ──────────────────────────────────────────────────
 def test_gate_module_does_not_import_network_modules():
     """Гейт тестируется изолированно: никаких импортов auto_entry/api."""
-    import importlib
     import ast
+    import importlib
     import pathlib
     src = pathlib.Path(ROOT, 'bybit_ws', 'gate.py').read_text()
     tree = ast.parse(src)

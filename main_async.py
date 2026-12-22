@@ -109,7 +109,7 @@ async def _interruptible_sleep(seconds: float) -> bool:
     try:
         await asyncio.wait_for(SHUTDOWN_EVENT.wait(), timeout=seconds)
         return True
-    except (asyncio.TimeoutError, TimeoutError):
+    except TimeoutError:
         return False
 
 

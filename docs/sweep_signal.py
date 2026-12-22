@@ -16,8 +16,9 @@ from pathlib import Path
 
 sys.path.insert(0, '/home/openclaw/bybit-ws')
 sys.path.insert(0, '/home/openclaw/.hermes/profiles/poliakarm/cache/scratch')
-from bybit_ws.experiments.engine import fetch_klines  # noqa: E402
-from sweep_scan import atr_series, swing_points, ema  # noqa: E402
+from sweep_scan import atr_series, ema, swing_points
+
+from bybit_ws.experiments.engine import fetch_klines
 
 FEE = 0.00075
 

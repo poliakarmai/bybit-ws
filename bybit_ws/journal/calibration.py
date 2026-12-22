@@ -28,7 +28,7 @@ import os
 import sys
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from bybit_ws.constants import DATA_DIR
@@ -72,8 +72,7 @@ def _write_calls(calls, path=None):
     os.makedirs(os.path.dirname(str(path)) or '.', exist_ok=True)
     tmp = f'{path}.tmp.{os.getpid()}'
     with open(tmp, 'w', encoding='utf-8') as f:
-        for row in calls:
-            f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + '\n')
+        f.writelines(json.dumps(row, ensure_ascii=False, sort_keys=True) + '\n' for row in calls)
     os.replace(tmp, path)
 
 
@@ -108,7 +107,7 @@ def record_call(call):
     """
     row = {k: call.get(k) for k in FIELDS}
     row['call_id'] = str(call.get('call_id') or uuid.uuid4().hex)
-    row['ts'] = call.get('ts') or datetime.now(timezone.utc).isoformat(timespec='seconds')
+    row['ts'] = call.get('ts') or datetime.now(UTC).isoformat(timespec='seconds')
     for key, val in call.items():
         if key not in row:
             row[key] = val
@@ -138,8 +137,8 @@ def _parse_date(value):
     except ValueError:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def _outcome_for(call, bars, horizon_days):
@@ -191,7 +190,7 @@ def _outcome_for(call, bars, horizon_days):
 
     if last_in_window is None:
         return None, None, None   # ни одного бара в окне — ещё не время
-    if datetime.now(timezone.utc) < horizon_end:
+    if datetime.now(UTC) < horizon_end:
         return None, None, None   # горизонт не истёк: может ещё отработать
     # горизонт закрыт без стопа и цели → expired, фиксируем по закрытию
     return 'expired', last_in_window[0].isoformat(), last_in_window[1]
@@ -362,7 +361,7 @@ def _api_bars_fn():
             # Bybit kline: [start_ms, open, high, low, close, volume, turnover]
             if isinstance(item, (list, tuple)) and len(item) >= 5:
                 try:
-                    ts = datetime.fromtimestamp(int(item[0]) / 1000, tz=timezone.utc)
+                    ts = datetime.fromtimestamp(int(item[0]) / 1000, tz=UTC)
                 except (TypeError, ValueError, OSError):
                     continue
                 rows.append((ts.isoformat(), item[1], item[2], item[3], item[4]))

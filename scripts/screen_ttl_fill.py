@@ -17,7 +17,6 @@
 «TTL 2ч против 12/24ч» на одной и той же выборке сигналов.
 """
 import json
-import math
 import os
 import sys
 import time
@@ -25,8 +24,11 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from scripts.screen_bounce_confirm import (  # noqa: E402
-    SYMBOLS, atr_series, bb_series, load_bars, outcome,
+from scripts.screen_bounce_confirm import (
+    atr_series,
+    bb_series,
+    load_bars,
+    outcome,
 )
 
 H1_CACHE = os.path.expanduser('~/.local/share/bybit-ws/experiments/screen_1h_cache.json')

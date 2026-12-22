@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, '/home/openclaw/bybit-ws')
-from bybit_ws.experiments.engine import fetch_klines  # noqa: E402
+from bybit_ws.experiments.engine import fetch_klines
 
 FEE = 0.00075          # вход maker 0.02% + выход taker 0.055% (как в paper_trade)
 SLIP = 0.0002
@@ -87,7 +87,7 @@ def scan(symbol, interval='60', days=180, k=3, horizon=48, rr_min=0.0,
         tgt_c = [x for x in conf_hi if x[0] + k <= i and x[1] > entry]
         if not tgt_c:
             continue
-        target = min((x[1] for x in tgt_c))
+        target = min(x[1] for x in tgt_c)
         reward = target - entry
         rr = reward / risk
         if rr < rr_min:

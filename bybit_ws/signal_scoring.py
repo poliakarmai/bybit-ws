@@ -328,6 +328,6 @@ def apply_ml_adjustment(score: float, signal_dict: dict) -> float:
             return ml_adjusted
     except ImportError:
         pass
-    except Exception:                            # noqa: BLE001 — ML fail-open по контракту
+    except Exception:
         pass
     return score

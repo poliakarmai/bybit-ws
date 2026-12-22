@@ -19,7 +19,7 @@ class RpcAuthMixin:
 
     def log_message(self, format, *args):
         """Заглушает журнал каждого запроса (переопределение BaseHTTPRequestHandler.log_message)."""
-        pass  # тихий режим
+        # тихий режим
 
 
     @classmethod

@@ -16,6 +16,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import bybit_ws.rpc_trade as rt
+
 # ВАЖНО: ws_client/api резолвим ВНУТРИ тестов, не на уровне модуля:
 # test_kill_switch / test_position_idx пилят sys.modules['bybit_ws.*'] —
 # ранняя привязка может указывать на осиротевший объект, а rt._fetch_atr_and_age
@@ -139,6 +140,7 @@ def test_fetch_atr_fail_closed_no_klines(monkeypatch):
 def test_fetch_atr_from_cache(monkeypatch):
     """ATR считается по кешу; возраст — от конца последнего закрытого бара."""
     import time as _t
+
     import bybit_ws.ws_client as wc
     now_ms = _t.time() * 1000
     day_ms = 86_400_000

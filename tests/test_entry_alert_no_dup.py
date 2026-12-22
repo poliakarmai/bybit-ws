@@ -33,7 +33,7 @@ def test_main_async_still_sends_entry_alert():
     # for entry in (entries[0] or []): ... add_alert('ENTRY', entry) + send_telegram_alert(entry)
     block = re.search(
         r"for entry in \(entries\[0\] or \[\]\):.*?record_alert\('ENTRY', symbol=sym\)",
-        src, re.S)
+        src, re.DOTALL)
     assert block, 'main_async: цикл отправки entries пропал'
     body = block.group(0)
     assert "add_alert('ENTRY', entry)" in body, 'main_async: add_alert по entry пропал'

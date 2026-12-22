@@ -39,6 +39,13 @@ jobs:
         run: python3 test_selflearn.py
       - name: Full test suite
         run: timeout 600 python3 -m pytest -q -m "not integration"
+      - name: Types (mypy core modules)
+        run: python3 -m mypy --config-file pyproject.toml
+      - name: Lint (ruff, ratchet)
+        run: |
+          n=$(ruff check . --output-format=concise | grep -cE '^[^ ]+:[0-9]+:[0-9]+:' || true)
+          echo "ruff findings: $n (budget 46 — не расти)"
+          test "$n" -le 46
 
   gsc-scan:
     runs-on: ubuntu-latest
