@@ -62,7 +62,7 @@ VALID_VERDICTS = ("ok", "watch", "drift")
 ALERT_VERDICTS = ("watch", "drift")
 SUMMARY_MAX = 300
 MODEL_TIMEOUT = 60.0
-MODEL_MAX_TOKENS = 400
+MODEL_MAX_TOKENS = 1000
 STALE_HEARTBEAT_MIN = 90
 
 SYSTEM_PROMPT = """Ты аудитор торгового монитора bybit-ws. Тебе дают снимок состояния бота.
@@ -90,6 +90,10 @@ class SnapshotError(Exception):
 
 class ModelInvalid(Exception):
     """Модель вернула не JSON, пустой content или verdict вне множества (exit 4)."""
+
+
+class ModelTruncated(ModelInvalid):
+    """Ответ оборван по max_tokens (finish_reason=length) — лечится поднятием бюджета."""
 
 
 class ModelTransportError(Exception):
@@ -422,9 +426,15 @@ def _http_post(url: str, headers: dict, body: dict, timeout: float) -> dict:
 
 def _content_of(resp: dict) -> str:
     try:
-        content = resp["choices"][0]["message"]["content"]
+        choice = resp["choices"][0]
+        content = choice["message"]["content"]
     except (KeyError, IndexError, TypeError) as e:
         raise ModelInvalid(f"unexpected response shape: {type(e).__name__}") from e
+    # finish_reason == 'length' — ответ оборвался на середине JSON по max_tokens;
+    # без этой проверки ошибка выглядит как «модель вернула мусор», хотя причина —
+    # размер лимита (live 22.12: 400 токенов ↔ 1100 символов JSON).
+    if isinstance(choice, dict) and choice.get("finish_reason") == "length":
+        raise ModelTruncated("truncated by max_tokens (finish_reason=length)")
     if not isinstance(content, str) or not content.strip():
         raise ModelInvalid("empty content")
     return content.strip()
@@ -463,6 +473,7 @@ def call_model(snapshot, http_post=None, *, base_url=None, model=None,
 
     url = f"{base}/chat/completions"
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    budget = MODEL_MAX_TOKENS
     body = {
         "model": model_name,
         "messages": [
@@ -471,7 +482,7 @@ def call_model(snapshot, http_post=None, *, base_url=None, model=None,
                                                    ensure_ascii=False, indent=2)},
         ],
         "temperature": 0,
-        "max_tokens": MODEL_MAX_TOKENS,
+        "max_tokens": budget,
     }
 
     for attempt in (1, 2):
@@ -487,7 +498,17 @@ def call_model(snapshot, http_post=None, *, base_url=None, model=None,
             if attempt == 1:
                 continue
             raise ModelTransportError(f"{type(e).__name__}: {e}") from e
-        return parse_verdict(_content_of(resp))
+        try:
+            return parse_verdict(_content_of(resp))
+        except ModelTruncated:
+            # Обрезало по лимиту: один ретрай с удвоенным бюджетом (400 → 800 → …).
+            # Живой кейс 22.12: снимок с 180 отсечёнными кандидатами дал 1100
+            # символов JSON при max_tokens 400 и валил крон exit 4 каждый час.
+            if attempt == 1:
+                budget *= 2
+                body = {**body, "max_tokens": budget}
+                continue
+            raise
     raise ModelTransportError("model unavailable")  # pragma: no cover
 
 

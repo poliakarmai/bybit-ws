@@ -253,6 +253,41 @@ def test_model_timeout_retries_once_then_exit_3(env, capsys):
     assert journal(env)[-1]["error"] == "model_unavailable"
 
 
+class TruncatedPost:
+    """POST, который отдаёт finish_reason=length: JSON оборвался на середине."""
+
+    def __init__(self, *finish_reasons):
+        self.reasons = list(finish_reasons)
+        self.calls: list[dict] = []
+
+    def __call__(self, url, headers, body, timeout):
+        self.calls.append({"body": body})
+        reason = self.reasons[min(len(self.calls) - 1, len(self.reasons) - 1)]
+        content = ('{"verdict":"ok","summary":"обор' if reason == "length"
+                   else json.dumps(OK, ensure_ascii=False))
+        return {"choices": [{"finish_reason": reason, "message": {"content": content}}]}
+
+
+def test_truncated_by_max_tokens_retries_with_bigger_budget(env, capsys):
+    """Обрыв по лимиту — не «мусор от модели»: один ретрай с удвоенным max_tokens."""
+    post = TruncatedPost("length", "stop")
+    assert run(env, rpc_get=rpc_with(), post=post) == 0
+    assert len(post.calls) == 2, "ровно один ретрай на обрыв"
+    assert post.calls[0]["body"]["max_tokens"] == auditor.MODEL_MAX_TOKENS
+    assert post.calls[1]["body"]["max_tokens"] == auditor.MODEL_MAX_TOKENS * 2
+    assert journal(env)[-1]["verdict"] == "ok"
+
+
+def test_truncated_twice_exit_4_with_clear_reason(env, capsys):
+    post = TruncatedPost("length")
+    assert run(env, rpc_get=rpc_with(), post=post) == 4
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "finish_reason=length" in captured.err
+    assert journal(env)[-1]["error"] == "invalid_model_output"
+    assert "truncated by max_tokens" in journal(env)[-1]["detail"]
+
+
 # ── 10-12: снимок, хартбит, лок ──────────────────────────────────────────────
 
 def test_rpc_failure_exit_3_snapshot_failed(env, capsys):
