@@ -342,13 +342,21 @@ def order_rejected(state: dict) -> bool:
     PostOnly-лимитка, которая пересекает спред, приходит с retCode 0 и тут же
     отменяется: orderStatus=Cancelled, rejectReason=EC_PostOnlyWillTakeLiquidity
     (ONDOUSDT 22.12.2026 00:01:04). Раньше это писалось как «Авто-вход».
+
+    ВАЖНО: у нормального живого ордера rejectReason = 'EC_NoError' (не пустой!).
+    Первая версия считала любой непустой rejectReason отказом и 22.12 в 04:21
+    заблокировала живой NEARUSDT-ордер как «EC_NoError — вход не открыт».
     """
     if not isinstance(state, dict) or not state:
         return False
-    if state.get('rejectReason'):
-        return True
-    return (state.get('orderStatus') == 'Cancelled'
-            and float(state.get('cumExecQty') or 0) <= 0)
+    status = state.get('orderStatus') or ''
+    if status in ('New', 'PartiallyFilled', 'Filled'):
+        return False
+    if status in ('Cancelled', 'Rejected', 'Deactivated'):
+        # отмена без исполнения — это не вход (TTL-снятие / PostOnly-режект)
+        return float(state.get('cumExecQty') or 0) <= 0
+    rej = (state.get('rejectReason') or '').strip()
+    return rej not in ('', 'EC_NoError')
 
 
 def _order_state(symbol: str, order_id: str = '', order_link_id: str = '') -> dict:

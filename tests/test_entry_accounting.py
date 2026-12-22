@@ -62,9 +62,16 @@ def test_order_rejected_flags_postonly_reject(ae):
 def test_order_rejected_survives_live_and_partial_fills(ae):
     auto_entry, _, _ = ae
     assert auto_entry.order_rejected({'orderStatus': 'New', 'cumExecQty': '0'}) is False
+    # живой ордер Bybit отдаёт с rejectReason='EC_NoError' — это НЕ отказ
+    # (22.12 04:21 эта строка заблокировала живой NEARUSDT-ордер)
+    assert auto_entry.order_rejected(
+        {'orderStatus': 'New', 'cumExecQty': '0', 'rejectReason': 'EC_NoError'}) is False
     assert auto_entry.order_rejected({'orderStatus': 'Filled', 'cumExecQty': '23.7'}) is False
     # частично исполнен и затем отменён — это состоявшийся вход, не отказ
     assert auto_entry.order_rejected({'orderStatus': 'Cancelled', 'cumExecQty': '5'}) is False
+    # отмена по TTL без исполнения — не вход
+    assert auto_entry.order_rejected(
+        {'orderStatus': 'Cancelled', 'cumExecQty': '0', 'rejectReason': 'EC_NoError'}) is True
     assert auto_entry.order_rejected({}) is False
 
 
