@@ -2,7 +2,7 @@
 
 **English** · [Русский](ROADMAP.md)
 
-> Development plan. Version: 11.5.x. Updated: **2026-11-12** (checked against code and the live DB:
+> Development plan. Version: 11.5.x. Updated: **2026-12-22** (checked against code and the live DB:
 > LSTM regression, REGIME gate, ms-P0 closed, test count, RPC route count).
 > **Live backlog tracker — `ROADMAP.md` in the repo root** (score 8/10, T3/T4). This file — phases 8–13.
 
@@ -31,7 +31,7 @@
 | RPC REST API (51 path handlers GET+POST, see `docs/API.md`) | ✅ prod |
 | One-click trading through Hermes chat | ✅ prod |
 | Alerts (ntfy + Telegram) | ✅ prod |
-| Tests: 52 checks in `test_smoke.py` + **578** in `tests/` (`python3 -m pytest -q`, 13.11); CI runs 5 scripts + full `pytest -m "not integration"` (T4 closed) | ✅ prod |
+| Tests: 52 checks in `test_smoke.py` + **891** in `tests/` (`python3 -m pytest -q -m "not integration"`, 22.12); CI runs 5 scripts + full `pytest -m "not integration"` (T4 closed) | ✅ prod |
 
 ## Roadmap
 
@@ -160,7 +160,7 @@ was run through an external review in `verify` mode (contract: verdict + quote +
 | # | Task | Evidence | Review | Status |
 |---|--------|----------------|------|--------|
 | 1 | Fail-closed in LONG risk checks | `auto_entry.py:785` correlation — `except Exception: pass`, entry proceeds with `corr_sizer=1.0`; `:798` concentration — log only, no `continue`; `:810` chase guard and `:821` daily limit — same | CONFIRMED (HIGH) | ✅ `a6d79cf` |
-| 2 | Correlation check for SHORT | `grep -n "corr" auto_short.py` → 0 lines; LONG is blocked at r>0.85, SHORT — never | CONFIRMED (HIGH) | 🟡 shadow in `a6d79cf`, enforce after measurement |
+| 2 | Correlation check for SHORT | `grep -n "corr" auto_short.py` → 0 lines; LONG is blocked at r>0.85, SHORT — never | CONFIRMED (HIGH) | ✅ enforce (`e8a7698`, 02.11): `auto_short.py:695` `_mc > 0.85 → continue` |
 | 3 | Kill switch to completion: cancel-all + verification | `rpc.py:1970` sets pause and calls `emergency_close_all`, which closes positions with MARKET IOC, but does not cancel open limit orders, does not repeat `fetch_positions`, and has no escalation on `failed>0` | CONFIRMED (HIGH) | ✅ `aa9bea9` |
 | 4 | `orderLinkId` at all entry points | 18 `/v5/order/create` calls in 16 files; `orderLinkId` only in `dca.py:193` and `recycle.py:108` → duplicate possible on timeout | CONFIRMED (HIGH) | ✅ `a6d79cf` |
 
@@ -171,7 +171,7 @@ was run through an external review in `verify` mode (contract: verdict + quote +
 | 5 | Costs in the backtest engine (fee/funding/slippage) | `bybit_ws/experiments/engine.py` (347 lines): 0 mentions of fee/funding/slippage/commission | CONFIRMED (HIGH) | ✅ `c525be8` |
 | 6 | Trading readiness in `/health` (`TRADING_DISABLED`/`DEGRADED`) | `rpc.py:998` returns status/alive/uptime/cycle/paused; no readiness indicator | CONFIRMED (MEDIUM) | ✅ `e0bb539` |
 | 7 | Decision journal in the DB (risk-check rejections) | rejections go only to `events.log` (`alerts.log_event`, rotating file); not in the DB | CONFIRMED (clarified: log exists, DB does not) | ✅ `e0bb539` · on 31.10 tests do not write to the journal: `BYBIT_LOG_SILENT` suppresses writes to the production DB (`tests/test_risk_journal_no_prod_writes.py`), 2862 lines of debris removed |
-| 8 | Cluster risk: `shadow` → `enforce` | `check_cluster_risk` is called (`risk_manager.py:867`), but in `shadow` it always returns True. **Alexey's decision:** first measure how many entries it cut | CONFIRMED by me (Petr did not have enough context) | ⬜ · 30.10 measurement **invalid**: `risk_decisions` journal was populated by tests (2862 lines, 0 live). Gate from 31.10 (`168aa5f`) → journal clean, remeasure on live trading |
+| 8 | Cluster risk: `shadow` → `enforce` | `check_cluster_risk` is called (`risk_manager.py:956`), but in `shadow` it always returns True. **Alexey's decision:** first measure how many entries it cut | CONFIRMED by me (Petr did not have enough context) | ⬜ · 30.10 measurement **invalid**: `risk_decisions` journal was populated by tests (2862 lines, 0 live). Gate from 31.10 (`168aa5f`) → journal clean. On 22.12: `config.py:159` `cluster_risk_mode='shadow'` (key absent in live `config.yaml`), 0 `cluster_risk` rows in `risk_decisions` for 22.12; commit `e8a7698` message says “enforce” but code is shadow |
 
 ### Phase 11.2 — deep code audit (25.10, second pass)
 
@@ -459,7 +459,7 @@ is recalculated every cycle; new locks are written to `events.log` as `🛑`.
 | 9 | Unified execution layer (OrderIntent → RiskDecision → Executor → OrderRepository) — weeks of refactoring, touches live, only after P0 and a paper run | ⬜ |
 | 10 | CI: add lint/types to the current py_compile + smoke + modules + logic + regression | ⬜ |
 | 11 | Backtest report: commit SHA, config hash, data version, fees, equity curve | ✅ `backtest_runner --out` writes an artifact: `git_commit`, `engine_version`, `params_hash`, `config_hash` (sha256 of production config.yaml), candle `data_hash`, `fees_model`/`funding_model`, metrics with `total_fees`/`total_funding`, `equity_curve` + `equity_hash`; two runs → identical `equity_hash` (`tests/test_backtest_artifact.py`). Baseline artifact before the ATR fix: `~/.local/share/bybit-ws/experiments/runs/baseline_solusdt_180d.json` (17 trades, PF 0.43, PnL −33.0%, fees $18.31, funding $0.05) |
-| 12 | License: repository under **AGPL-3.0** (`LICENSE`, `pyproject.toml`). License change does not cancel rights to published versions — legal matter, resolve before commercial packaging | ⬜ |
+| 12 | License: repository under **AGPL-3.0** (`LICENSE`, `pyproject.toml`). License change does not cancel rights to published versions — legal matter, resolve before commercial packaging | ✅ `LICENSE` and `pyproject.toml` (`license = {text = "AGPL-3.0"}`) |
 
 #### Removed from the audit (checked, not included)
 
@@ -499,8 +499,8 @@ about 400 trades per group. Current value — 5.
 
 | # | Work | Done when | Status |
 |---|--------|--------|--------|
-| 1 | **`N_eff` in the log and training threshold.** `N_eff=(Σw)²/Σw²` by arm/regime/symbol; do not train at `N_eff<100`; do not calculate Sharpe/PF with fewer than 30 trades | `self_learn` writes `N_eff` to JSONL and skips the update below the threshold; test that “insufficient data → parameter unchanged” | ⬜ |
-| 2 | **Kill micro-updates and promotion after 10 trades.** Batch retraining; canary is `log-only` (“would promote”) until the window provides MDE ≤ target | promotion requires an MDE threshold, not a trade-count threshold; log shows what would be promoted | ⬜ |
+| 1 | **`N_eff` in the log and training threshold.** `N_eff=(Σw)²/Σw²` by arm/regime/symbol; do not train at `N_eff<100`; do not calculate Sharpe/PF with fewer than 30 trades | `self_learn` writes `N_eff` to JSONL and skips the update below the threshold; test that “insufficient data → parameter unchanged” | ✅ `e8a7698` — `self_learn.py:77` `N_EFF_MIN = 20` (threshold 20, not 100), blocks learning and logs `self_learn_skip` |
+| 2 | **Kill micro-updates and promotion after 10 trades.** Batch retraining; canary is `log-only` (“would promote”) until the window provides MDE ≤ target | promotion requires an MDE threshold, not a trade-count threshold; log shows what would be promoted | 🟡 `e8a7698` — `CANARY_LOG_ONLY = True` (`self_learn.py:57`), params not applied; micro-updates remain in code |
 | 3 | **Parameter change rule:** bootstrap 95% CI of effect does not cover 0 **and** OOS effect in 2 consecutive windows | synthetic test: noise parameter is not accepted, real shift is accepted | ⬜ |
 | 4 | **Collapse duplicates** (7 pairs): 4 bandit mechanisms (TS / Dynamic Bandit / Ensemble / uncertainty-aware) → one TS with uncertainty; regime detector ↔ drift ↔ handover → detector + cooldown; per-regime params ↔ symbol profiles → one hierarchical profile; composite ↔ adaptive weights ↔ decay → fixed score, decay for monitoring only; IQR ↔ 3σ ↔ robust → MAD; micro-updates ↔ retrain ↔ canary → batch + canary | in `self_learn.py`, mechanisms decrease rather than increase; each removed mechanism confirmed by `grep -c` = 0 production-path calls | ⬜ |
 | 5 | **Remove `causal inference` and Pareto MC as “protection”**, keep walk-forward + stress test as a separate report | stress test does not affect parameters, only raises alerts | ⬜ |
@@ -568,9 +568,9 @@ and Alexey's instruction are required.
 | Phase 9.2 — FIFO matching fix | ✅ | 20.08.2026 |
 | Phase 9.3 — Time-exit + Blacklist + Candle-cache | ✅ | 27.08.2026 |
 | Phase 10 — Android application | 🟡 server side in prod, APK not built | — |
-| Phase 12 — self-learning: mechanism reduction | ⬜ plan (6 tasks) | 31.10.2026 |
-| Phase 13 — second external audit: review + P0 time-exit | ⬜ P0 open | 31.10.2026 |
-| Phase 11 — external audit, execution layer | 🟡 P0/P1 closed (#1,3,4,5,6,7,11–15,19,20). Open: #2 SHORT correlation (shadow → enforce after measurement), #8 cluster risk (awaiting measurement), #18 dashboard without Bearer, #9 execution layer, #10 CI lint/types, P2 “backtest report” (SHA/config hash/equity curve) | 25.10.2026 |
+| Phase 12 — self-learning: mechanism reduction | 🟡 v11 design + walk-forward/counterfactual measured (03.12); N_eff gate and CANARY_LOG_ONLY in (`e8a7698`); mechanism collapse ⬜ | 31.10.2026 |
+| Phase 13 — second external audit: review + P0 time-exit | ✅ P0 time-exit closed (`e8a7698`, `normalize_open_ts`, tests `tests/test_time_exit_ms.py`) | 31.10.2026 |
+| Phase 11 — external audit, execution layer | 🟡 P0/P1 closed (#1,3,4,5,6,7,11–15,19,20); #2 SHORT correlation enforce (`e8a7698`), #18 dashboard Bearer (`3ac9b27`), backtest report `--out` ✅. Open: #8 cluster risk (shadow, no measurement), #9 execution layer, #10 CI lint/types | 25.10.2026 |
 | Phase 11.2 — deep code audit (9/10 confirmed) | ✅ P0 11–15 closed (`a6d79cf`, `fed63f5`, `a5c945d`, `96ee1b2`, `15ffcda`); #16 `atr_margin` — docstring aligned with code; #17 — `532c6cb` | 25.10.2026 |
 
 ## Principles
