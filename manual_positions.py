@@ -98,7 +98,26 @@ def mark_manual_position(sym, entry=None, side='Buy', note='', leverage=None, au
 # API-ордеров без явного link (проверено на JCTUSDT 27.10).
 AUTO_LINK_PREFIXES = ('ae_', 'as_', 're_', 'dca_', 'bb_', 'mr_', 'fe_', 'pd_')
 _ORIGIN_TTL = 600
-_origin_cache: dict = {}   # sym -> (ts, origin, link)
+_origin_cache: dict = {}   # (sym, since_ms) -> (ts, origin, link)
+
+# Выходные ордера живут в той же истории: SL/TP у позиции появляются ровно в
+# момент открытия (SL — 22.12 у ONDO: createdTime == openTime позиции), а
+# лимитка входа висит до налива часами. Поэтому окно тянется назад на сутки,
+# а стопы/тейки и reduceOnly из кандидатов выкидываются.
+_ORIGIN_LOOKBACK_MS = 24 * 3600 * 1000
+_ORIGIN_FORWARD_MS = 900_000
+_EXIT_STOP_TYPES = ('StopLoss', 'TakeProfit', 'TrailingStop', 'PartialStopLoss')
+_EXIT_LINK_PREFIXES = ('te_',)
+
+
+def _is_entry_order(o):
+    """Кандидат на роль ордера ВХОДА: не стоп/тейк и не reduceOnly-выход."""
+    if str(o.get('stopOrderType') or '') in _EXIT_STOP_TYPES:
+        return False
+    if o.get('reduceOnly') is True or str(o.get('reduceOnly')).lower() == 'true':
+        return False
+    return not str(o.get('orderLinkId') or '').startswith(_EXIT_LINK_PREFIXES)
+
 
 
 def origin_by_link(link):
@@ -222,10 +241,12 @@ def decide_manual(sym, side, entry_ts=None, leverage=None, link=None):
 def entry_origin(sym, since_ms=None):
     """(origin, link) ордера, которым ОТКРЫТА позиция; (None, None) — не узнали.
 
-    Кеш 10 мин на символ: вызывается из цикла по каждой позиции.
+    Кеш 10 мин на пару (символ, момент открытия): один символ за сутки может
+    открываться дважды, и старое окно не должно отвечать за новый вход.
     """
     now = time.time()
-    cached = _origin_cache.get(sym)
+    key = (sym, int(since_ms or 0))
+    cached = _origin_cache.get(key)
     if cached and now - cached[0] < _ORIGIN_TTL:
         return cached[1], cached[2]
     origin, link = None, None
@@ -234,16 +255,21 @@ def entry_origin(sym, since_ms=None):
         if not since_ms:
             since_ms = int((fetch_positions().get(sym) or {}).get('openTime') or 0)
         if since_ms:
-            orders = fetch_order_history(sym, since_ms - 120_000, end_ms=since_ms + 900_000)
+            # Лимитка входа могла висеть часами до налива → окно назад на сутки.
+            orders = fetch_order_history(sym, since_ms - _ORIGIN_LOOKBACK_MS,
+                                         end_ms=since_ms + _ORIGIN_FORWARD_MS, limit=100)
+            # Выходы (стоп/тейк/reduceOnly) — не вход: SL ставится в ту же
+            # секунду, что и открытие позиции, и раньше «выигрывал» выбор.
+            entries = [o for o in orders if _is_entry_order(o)]
             side = str((fetch_positions().get(sym) or {}).get('side') or '')
-            cands = [o for o in orders if o.get('side') == side] or orders
+            cands = [o for o in entries if o.get('side') == side] or entries
             if cands:
                 best = min(cands, key=lambda o: abs(int(o.get('createdTime', 0) or 0) - since_ms))
                 link = best.get('orderLinkId') or ''
                 origin = origin_by_link(link)
     except Exception as e:
         log_event(f'⚠️ manual_positions: атрибуция {sym} не получена: {e}')
-    _origin_cache[sym] = (now, origin, link)
+    _origin_cache[key] = (now, origin, link)
     return origin, link
 
 

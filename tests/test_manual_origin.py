@@ -59,3 +59,64 @@ def test_real_signals_on_auto_leverage(monkeypatch):
     manual, why = mp.decide_manual('JCTUSDT', 'Sell', 1_793_000_000, 10, link='h123')
     assert manual is False
     assert len(why) == 2
+
+
+# ── entry_origin: SL в ту же секунду не должен «выигрывать» у лимитки входа ──
+# Инцидент 22.12: ONDOUSDT вход лимиткой ae_… (04:29), налита 05:10. SL-ордер
+# (Sell Market, stopOrderType=StopLoss, link='') создан ровно в 05:10:12 —
+# окно since±2..15 мин от openTime ловило ТОЛЬКО его → manual=1, стратегия
+# 'unknown' и закрытие не уходило в self-learn.
+
+
+def _orders_fixture(entry_link, entry_created, open_ms):
+    sl_created = open_ms  # SL ставится в момент открытия позиции
+    return [
+        {'createdTime': sl_created, 'side': 'Sell', 'orderType': 'Market',
+         'stopOrderType': 'StopLoss', 'reduceOnly': True, 'orderLinkId': '',
+         'orderStatus': 'Filled'},
+        {'createdTime': entry_created, 'side': 'Buy', 'orderType': 'Limit',
+         'stopOrderType': '', 'reduceOnly': False,
+         'orderLinkId': entry_link, 'orderStatus': 'Filled'},
+    ]
+
+
+def test_sl_order_does_not_hide_entry_limit(monkeypatch):
+    open_ms = 1_797_916_212_483
+    entry_ms = open_ms - 40 * 60 * 1000   # лимитка висела 40 минут
+    orders = _orders_fixture('ae_ondousdt_1797913786', entry_ms, open_ms)
+    monkeypatch.setattr('bybit_ws.api.fetch_order_history',
+                        lambda sym, start, end_ms=None, limit=50: orders)
+    monkeypatch.setattr('bybit_ws.api.fetch_positions', dict)
+    monkeypatch.setattr(mp, '_origin_cache', {})
+    origin, link = mp.entry_origin('ONDOUSDT', open_ms)
+    assert (origin, link) == ('auto', 'ae_ondousdt_1797913786')
+
+
+def test_manual_entry_still_manual(monkeypatch):
+    open_ms = 1_797_916_212_483
+    orders = _orders_fixture('', open_ms - 1000, open_ms)  # ордер из приложения
+    monkeypatch.setattr('bybit_ws.api.fetch_order_history',
+                        lambda sym, start, end_ms=None, limit=50: orders)
+    monkeypatch.setattr('bybit_ws.api.fetch_positions', dict)
+    monkeypatch.setattr(mp, '_origin_cache', {})
+    origin, link = mp.entry_origin('ONDOUSDT', open_ms)
+    assert (origin, link) == ('manual', '')
+
+
+def test_origin_cache_keyed_by_open_time(monkeypatch):
+    """Один символ открыт дважды: старый ответ не должен отдаваться новому входу."""
+    first, second = 1_797_916_212_483, 1_797_938_480_522
+    by_since = {
+        first: _orders_fixture('ae_ondousdt_1', first - 60_000, first),
+        second: _orders_fixture('', second, second),
+    }
+
+    def fake(sym, start, end_ms=None, limit=50):
+        return by_since[first] if abs(start - (first - mp._ORIGIN_LOOKBACK_MS)) < 10_000 else by_since[second]
+
+    monkeypatch.setattr('bybit_ws.api.fetch_order_history', fake)
+    monkeypatch.setattr('bybit_ws.api.fetch_positions', dict)
+    monkeypatch.setattr(mp, '_origin_cache', {})
+    assert mp.entry_origin('ONDOUSDT', first)[0] == 'auto'
+    assert mp.entry_origin('ONDOUSDT', second)[0] == 'manual'
+    assert mp.entry_origin('ONDOUSDT', first)[0] == 'auto'  # кеш первого входа не затёрт
