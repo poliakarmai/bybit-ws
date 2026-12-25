@@ -205,7 +205,7 @@ _DEFAULT_POSITION_SIZING = {
 }
 
 _DEFAULT_ORDERBOOK = {
-    'imbalance_long_threshold': 0.55,            # LONG: imbalance > порога (buy pressure)
+    'imbalance_long_threshold': 0.48,            # LONG: imbalance > порога (buy pressure)
     'imbalance_short_threshold': 0.45,           # SHORT: imbalance < порога (sell pressure)
     'imbalance_long_threshold_downtrend': 0.45,  # LONG в даунтренде — мягче (стакан sell-heavy)
 }

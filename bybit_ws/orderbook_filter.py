@@ -2,12 +2,12 @@
 Orderbook Imbalance Filter — отсев ложных входов по стакану (27.06.2026).
 
 Считает bid_volume / (bid_volume + ask_volume) на ±0.5% от mid price.
-LONG только если imbalance > 0.55, SHORT только если < 0.45.
+LONG только если imbalance > 0.48, SHORT только если < 0.45.
 Отсекает 40-60% ложных входов на пробоях BB.
 """
 import time
 
-IMBALANCE_LONG_THRESHOLD = 0.55
+IMBALANCE_LONG_THRESHOLD = 0.48
 IMBALANCE_SHORT_THRESHOLD = 0.45
 # LONG в даунтренде — это вход в перепроданность, а стакан там sell-heavy по
 # определению (живой замер 12.11: 12 из 12 кандидатов 0.29-0.55, медиана 0.49).

@@ -32,10 +32,17 @@ def test_long_passes_in_downtrend(obf, monkeypatch):
 
 
 def test_long_blocked_without_regime(obf, monkeypatch):
-    """0.49 без режима → старый порог 0.55 режет LONG."""
-    _imbalance(monkeypatch, obf, 0.49)
+    """0.47 без режима → порог 0.48 режет LONG."""
+    _imbalance(monkeypatch, obf, 0.47)
     ok, reason = obf.should_enter_by_imbalance('BTCUSDT', 'Buy', '')
     assert not ok, reason
+
+
+def test_long_passes_without_regime_above_threshold(obf, monkeypatch):
+    """0.49 без режима → выше порога 0.48, LONG проходит."""
+    _imbalance(monkeypatch, obf, 0.49)
+    ok, reason = obf.should_enter_by_imbalance('BTCUSDT', 'Buy', '')
+    assert ok, reason
 
 
 def test_long_blocked_still_in_downtrend(obf, monkeypatch):
