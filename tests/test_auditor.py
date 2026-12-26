@@ -369,3 +369,58 @@ def test_reason_normalization_keeps_hash_stable(env):
     third = auditor.build_snapshot(rpc_with(), db_path=str(env / "state.db"),
                                    log_path=str(other), now=NOW)
     assert auditor.snapshot_hash(third["stable"]) != auditor.snapshot_hash(plain["stable"])
+
+# ── 14: таймаут снимка обязан переживать ретраи RPC ──────────────────────────
+
+
+def test_rpc_timeout_survives_balance_retries():
+    """`/balance` ждёт биржу (4×15 с + бэкофф), клиентский таймаут должен быть выше.
+
+    С 10 с (было) здоровый RPC рвался `ReadTimeout` в кроне — 16.12 и 26.12.
+    """
+    from bybit_ws import api
+
+    worst_case = api.REQUEST_TIMEOUT * (api.MAX_RETRIES + 1) + sum(api.RETRY_DELAYS)
+    assert auditor.RPC_TIMEOUT >= worst_case, (
+        f"RPC_TIMEOUT {auditor.RPC_TIMEOUT} с < худшего случая {worst_case} с у /balance")
+
+
+def test_real_rpc_get_uses_rpc_timeout(monkeypatch):
+    """Дефолтный вызов проходит в httpx таймаут RPC_TIMEOUT, а не 10 с."""
+    import types
+
+    seen: dict = {}
+
+    class FakeClient:
+        def __init__(self, timeout):
+            seen["timeout"] = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, url, headers=None):
+            seen["url"] = url
+
+            class R:
+                status_code = 200
+
+                @staticmethod
+                def json():
+                    return {"equity": 1.0}
+
+            return R()
+
+    fake = types.ModuleType("httpx")
+    fake.Client = FakeClient
+    monkeypatch.setitem(sys.modules, "httpx", fake)
+    monkeypatch.setattr(auditor, "_rpc_token", lambda: "tok")
+
+    assert auditor.real_rpc_get("/balance") == {"equity": 1.0}
+    assert seen["timeout"] == auditor.RPC_TIMEOUT
+    assert seen["url"].endswith("/balance")
+    # явный аргумент по-прежнему переопределяет таймаут
+    auditor.real_rpc_get("/health", timeout=2.5)
+    assert seen["timeout"] == 2.5

@@ -62,6 +62,10 @@ VALID_VERDICTS = ("ok", "watch", "drift")
 ALERT_VERDICTS = ("watch", "drift")
 SUMMARY_MAX = 300
 MODEL_TIMEOUT = 60.0
+# Таймаут одного GET к локальному RPC. `/balance` внутри ходит на биржу с
+# REQUEST_TIMEOUT=15 и тремя ретраями: 4×15 с + бэкофф 1+3+5 = 69 с. Прежние
+# 10 с рвали здоровый RPC (ReadTimeout в кроне 16.12 и 26.12), пока тот ждал биржу.
+RPC_TIMEOUT = 75.0
 MODEL_MAX_TOKENS = 1000
 STALE_HEARTBEAT_MIN = 90
 
@@ -815,8 +819,12 @@ def main(argv=None) -> int:
     return run_audit(argv, rpc_get=real_rpc_get, http_post=_http_post)
 
 
-def real_rpc_get(path: str) -> dict:
-    """GET read-only RPC (Bearer из kv_store). Только чтение, только роуты из списка."""
+def real_rpc_get(path: str, *, timeout: float | None = None) -> dict:
+    """GET read-only RPC (Bearer из kv_store). Только чтение, только роуты из списка.
+
+    Таймаут по умолчанию `RPC_TIMEOUT`, а не 10 с: RPC сам ждёт биржу (до ~69 с на
+    `/balance`), и короткий клиентский таймаут превращает нормальный ответ в фейл крона.
+    """
     headers = {}
     token = _rpc_token()
     if token:
@@ -824,7 +832,8 @@ def real_rpc_get(path: str) -> dict:
     import httpx
 
     url = f"http://127.0.0.1:8766{path}"
-    with httpx.Client(timeout=10.0) as client:
+    wait = RPC_TIMEOUT if timeout is None else timeout
+    with httpx.Client(timeout=wait) as client:
         resp = client.get(url, headers=headers)
     if resp.status_code >= 400:
         raise SnapshotError(f"{path}: http {resp.status_code}")
