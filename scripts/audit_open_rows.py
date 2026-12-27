@@ -6,8 +6,6 @@ Read-only — never writes to DB.
 from __future__ import annotations
 
 import argparse
-import datetime as dt
-import json
 import sqlite3
 import sys
 from pathlib import Path
@@ -16,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from bybit_ws.state_db import DB_PATH, StateDB  # noqa: E402
+from bybit_ws.state_db import DB_PATH
 
 _total_changes_initial: int = 0
 

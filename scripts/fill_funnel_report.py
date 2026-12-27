@@ -14,18 +14,17 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import json
 import re
 import sys
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from bybit_ws import DATA_DIR  # noqa: E402
+from bybit_ws import DATA_DIR
 
 EVENTS_LOG = Path(DATA_DIR) / 'events.log'
 
@@ -37,7 +36,7 @@ _CANCELLED_RE = re.compile(r'^\[(?P<ts>[^\]]+)\] ⚪ Лимитка (?P<sym>[A-Z
 
 
 def parse_ts(value: str) -> dt.datetime:
-    return dt.datetime.strptime(value, '%Y-%m-%d %H:%M:%S').replace(tzinfo=dt.timezone.utc)
+    return dt.datetime.strptime(value, '%Y-%m-%d %H:%M:%S').replace(tzinfo=dt.UTC)
 
 
 def parse_event_line(line: str):
@@ -123,7 +122,7 @@ def build_summary(events: list[dict], live_orders: list[dict]):
         by_symbol[sym]['still_live'] += 1
         created = order.get('createdTime')
         if created:
-            hour = dt.datetime.fromtimestamp(int(created) / 1000, dt.timezone.utc).strftime('%Y-%m-%d %H')
+            hour = dt.datetime.fromtimestamp(int(created) / 1000, dt.UTC).strftime('%Y-%m-%d %H')
             by_hour[hour]['still_live'] += 1
     return {
         'totals': dict(totals),
@@ -181,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--no-exchange', action='store_true', help='skip live /v5/order/realtime fetch')
     args = ap.parse_args(argv)
 
-    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=args.hours)
+    since = dt.datetime.now(dt.UTC) - dt.timedelta(hours=args.hours)
     events = read_events(args.log, since)
     live_orders = [] if args.no_exchange else fetch_live_orders()
     print_summary(build_summary(events, live_orders), args.hours)

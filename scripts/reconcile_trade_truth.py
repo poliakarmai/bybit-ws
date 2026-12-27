@@ -23,8 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from bybit_ws.state_db import DB_PATH  # noqa: E402
-
+from bybit_ws.state_db import DB_PATH
 
 PAGES_LIMIT = 50
 TIME_SLOP_S = 6 * 3600
@@ -203,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--hours', type=int, default=24 * 7)
     ap.add_argument('--db', default=DB_PATH)
     args = ap.parse_args(argv)
-    now = int(dt.datetime.now(dt.timezone.utc).timestamp())
+    now = int(dt.datetime.now(dt.UTC).timestamp())
     start = now - args.hours * 3600
     exchange = fetch_exchange_rows(start, now)
     db = read_db_rows(start, now, path=args.db)

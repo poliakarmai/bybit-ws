@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from bybit_ws import EVENTS_LOG  # noqa: E402
+from bybit_ws import EVENTS_LOG
 
 _CLASSIFIERS = [
     ('ntfy_quota', lambda ln: 'ntfy' in ln and '429' in ln),

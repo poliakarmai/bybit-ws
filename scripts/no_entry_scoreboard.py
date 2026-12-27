@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from bybit_ws import EVENTS_LOG  # noqa: E402
+from bybit_ws import EVENTS_LOG
 
 _TS_RE = re.compile(r'^\[(?P<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] ')
 
@@ -34,7 +34,7 @@ BLOCKER_RULES = [
 
 
 def parse_ts(value: str) -> dt.datetime:
-    return dt.datetime.strptime(value, '%Y-%m-%d %H:%M:%S').replace(tzinfo=dt.timezone.utc)
+    return dt.datetime.strptime(value, '%Y-%m-%d %H:%M:%S').replace(tzinfo=dt.UTC)
 
 
 def build_scoreboard(lines):
@@ -103,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--hours', type=int, default=24)
     ap.add_argument('--log', type=Path, default=Path(EVENTS_LOG))
     args = ap.parse_args(argv)
-    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=args.hours)
+    since = dt.datetime.now(dt.UTC) - dt.timedelta(hours=args.hours)
     counts = build_scoreboard(read_lines(args.log, since))['counts']
     result = {'counts': counts}
     result.update(summarize_counts(counts))

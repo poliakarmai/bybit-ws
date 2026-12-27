@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import json
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -19,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from bybit_ws.api import bybit  # noqa: E402
+from bybit_ws.api import bybit
 
 TTL_SECONDS = 7200  # 2h for ae_ entries
 PRICE_TOLERANCE_PCT = 0.5  # prices within 0.5% are "same"
@@ -30,7 +29,7 @@ def classify_order(order: dict, now: float | None = None) -> dict:
     if not created_ms:
         return {'ttl_expired': False}
     created = created_ms / 1000
-    now = now or dt.datetime.now(dt.timezone.utc).timestamp()
+    now = now or dt.datetime.now(dt.UTC).timestamp()
     age = now - created
     ttl_expired = age > TTL_SECONDS
     return {'ttl_expired': ttl_expired,
@@ -81,7 +80,7 @@ def detect_repeated_repost(orders: list[dict], price_tolerance_pct: float = PRIC
 def build_report(live_orders: list[dict], market_prices: dict,
                  historical_fills: dict | None = None,
                  now: float | None = None):
-    now = now or dt.datetime.now(dt.timezone.utc).timestamp()
+    now = now or dt.datetime.now(dt.UTC).timestamp()
     live_ae = [o for o in live_orders
                if (o.get('orderLinkId') or '').startswith('ae_')]
     classified = []

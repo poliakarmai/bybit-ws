@@ -4,15 +4,15 @@
 from __future__ import annotations
 
 import os
-import sys
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from bybit_ws.constants import DATA_DIR  # noqa: E402
+from bybit_ws.constants import DATA_DIR
 
 HOME = Path.home()
 PROBE = HOME / '.local' / 'lib' / 'bybit_ws'
