@@ -1234,7 +1234,7 @@ async def async_main_loop():
                     # ── NEW v5: regime-aware stats ──
                     try:
                         from .journal.self_learn import get_regime_aware_stats
-                        regime_stats = await run_in_thread(get_regime_aware_stats)
+                        regime_stats, _regime_err = await run_in_thread(get_regime_aware_stats)
                         if regime_stats:
                             summary = ', '.join(
                                 f'{r}:{s["trades"]}t/{s["win_rate"]:.0%}WR'
@@ -1247,7 +1247,7 @@ async def async_main_loop():
                     # ── NEW v6: feature importance ──
                     try:
                         from .journal.self_learn import track_filter_performance
-                        filter_perf = await run_in_thread(track_filter_performance)
+                        filter_perf, _filter_err = await run_in_thread(track_filter_performance)
                         if filter_perf:
                             useful = [f for f, p in filter_perf.items() if p.get("useful")]
                             useless = [f for f, p in filter_perf.items() if not p.get("useful")]
