@@ -183,12 +183,29 @@ def test_level_not_capped_when_already_close(ae):
     assert price == pytest.approx(round(2.32, 4))
 
 
-def test_level_cap_uses_3pct_when_atr_huge(ae):
-    """ATR больше 3% рынка — срабатывает процентный предел, не ATR."""
+def test_level_cap_uses_slip_pct_when_atr_huge(ae):
+    """ATR больше процента рынка — срабатывает процентный предел, не ATR."""
+    bb = {'lower': 1.0, 'cur': 100.0}
+    price, capped = ae._entry_level_price(bb, 0.95, 100.0, 50.0, slip=0.03)
+    assert capped is True
+    assert price == pytest.approx(97.0)
+
+
+def test_level_default_slip_is_1pct(ae):
+    """Решение 28.12.2026: дефолтный потолок 1 % от рынка (было 3 %)."""
     bb = {'lower': 1.0, 'cur': 100.0}
     price, capped = ae._entry_level_price(bb, 0.95, 100.0, 50.0)
     assert capped is True
-    assert price == pytest.approx(97.0)
+    assert price == pytest.approx(99.0)
+
+
+def test_level_env_slip_overrides_default(ae, monkeypatch):
+    """BYBIT_ENTRY_MAX_SLIP переопределяет дефолт потолка."""
+    monkeypatch.setenv('BYBIT_ENTRY_MAX_SLIP', '0.02')
+    bb = {'lower': 1.0, 'cur': 100.0}
+    price, capped = ae._entry_level_price(bb, 0.95, 100.0, 50.0)
+    assert capped is True
+    assert price == pytest.approx(98.0)
 
 
 def test_level_no_cur_returns_raw_level(ae):
@@ -200,11 +217,11 @@ def test_level_no_cur_returns_raw_level(ae):
 
 
 def test_level_bad_slip_falls_back(ae):
-    """Мусор в env не превращает потолок в NaN."""
+    """Мусор в env не превращает потолок в NaN (и не меняет дефолт 1 %)."""
     bb = {'lower': 1.0, 'cur': 10.0}
     price, capped = ae._entry_level_price(bb, 0.95, 10.0, 0.0, slip='junk')
     assert capped is True
-    assert price == pytest.approx(9.7)
+    assert price == pytest.approx(9.9)
 
 
 # ── 5. пропуск из-за нулевой маржи больше не молчит ─────────────────────

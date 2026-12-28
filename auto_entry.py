@@ -61,6 +61,9 @@ MIN_SCORE = 25  # порог для авто-входа (макс. score = 55: b
 MAX_DAILY_TRADES = 6      # дневной лимит LONG-входов (overtrading-защита)
 CHASE_PCT = 3.0           # блок входа, если монета выросла >3%
 CHASE_LOOKBACK = 5        # ...за последние 5 дневных свечей
+# Потолок входа от рынка (доля): лимитка не дальше 1% от бида. Решение владельца
+# 28.12.2026 после filled=6/placed=163 за 7 суток при потолке 3%; env переопределяет.
+_ENTRY_MAX_SLIP_DEFAULT = 0.01
 _daily_entries = {'date': '', 'count': 0}
 _FUNDING_CACHE: dict = {}  # bulk-снимок fundingRate, TTL 120с
 
@@ -1023,7 +1026,7 @@ def _entry_discount(sym_discount, regime_discount) -> float:
 
 
 def _entry_level_price(bb2: dict, discount: float, cur: float,
-                       atr: float, slip: float = 0.03) -> tuple:
+                       atr: float, slip: float | str | None = None) -> tuple:
     """Цена лимитки входа: lower × discount с потолком от текущего рынка.
 
     Лимитка, ушедшая глубоко под цену, за TTL (2ч) не исполнится: символ занят,
@@ -1032,6 +1035,11 @@ def _entry_level_price(bb2: dict, discount: float, cur: float,
     Потолок — тот же конверт, что у правила погони гейта (3% / 1 ATR), иначе
     вход отсекается на ровном месте на низковолатильных символах.
 
+    Дефолт потолок — 1 % от рынка (решение владельца 28.12.2026: лимитки на −3 %
+    за 7 суток дали 6 наливов из 163 постановок, `filled=6/placed=163`,
+    `scripts/fill_funnel_report.py --hours 168`; близкий вход наливается чаще).
+    Переопределяется `BYBIT_ENTRY_MAX_SLIP` (доля, напр. 0.01).
+
     Returns:
         (price, capped) — capped=True, если уровень подвинут к рынку.
     """
@@ -1039,12 +1047,14 @@ def _entry_level_price(bb2: dict, discount: float, cur: float,
     cur = float(cur or 0)
     if cur <= 0:
         return round(level, 4), False
+    if slip is None:
+        slip = os.getenv('BYBIT_ENTRY_MAX_SLIP', '0.01')
     try:
         slip = float(slip)
     except (TypeError, ValueError):
-        slip = 0.03
+        slip = _ENTRY_MAX_SLIP_DEFAULT
     if slip <= 0:
-        slip = 0.03
+        slip = _ENTRY_MAX_SLIP_DEFAULT
     max_gap = cur * slip
     try:
         atr = float(atr or 0)
@@ -1385,9 +1395,8 @@ def auto_entry_scan(positions):
             # (ONDO 22.12: PostOnly-режект). Клампим к биду — PostOnly не пересекает.
             _bid = _live_bid(sym)
             _ref_cur = _bid or bb2.get('cur')
-            price, _capped = _entry_level_price(
-                bb2, discount, _ref_cur, _atr_level,
-                float(os.getenv('BYBIT_ENTRY_MAX_SLIP', '0.03')))
+            _slip = float(os.getenv('BYBIT_ENTRY_MAX_SLIP', str(_ENTRY_MAX_SLIP_DEFAULT)))
+            price, _capped = _entry_level_price(bb2, discount, _ref_cur, _atr_level, _slip)
             _safe = post_only_safe_price(price, _bid)
             if _safe != price:
                 log_event(f'📍 POST-ONLY CAP {sym}: уровень ${price:.4f} → '
@@ -1396,7 +1405,7 @@ def auto_entry_scan(positions):
             if _capped:
                 log_event(f'📍 ENTRY CAP {sym}: уровень ${bb2["lower"] * discount:.4f} → '
                           f'${price:.4f} (ближе к рынку ${_ref_cur}, '
-                          f'предел 3%/1 ATR)')
+                          f'предел {_slip * 100:.1f}%/1 ATR)')
             # плечо берём из того же источника, что apply_entry_leverage ниже:
             # литерал 3 расходился с конфигом при смене leverage
             notional = margin * _strategy_leverage('Buy')

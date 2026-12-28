@@ -63,10 +63,20 @@ def test_scan_clamps_entry_price_to_live_bid(scan, monkeypatch):
 
 
 def test_scan_keeps_level_when_below_bid(scan, monkeypatch):
-    """Негативный контроль: уровень под бидом кламп не трогает."""
-    monkeypatch.setattr(scan.ae, '_live_bid', lambda sym: 0.76)
+    """Негативный контроль: уровень в пределах потолка (1 % от бида) не трогаем."""
+    monkeypatch.setattr(scan.ae, '_live_bid', lambda sym: 0.75)
     scan.stub_gate('GO')
     scan.ae.auto_entry_scan({})
     assert len(scan.orders) == 1, scan.text()
     assert scan.orders[0][4] == pytest.approx(0.745)
     assert 'POST-ONLY CAP' not in scan.text()
+
+
+def test_scan_pulls_level_to_1pct_below_bid(scan, monkeypatch):
+    """Решение 28.12.2026: уровень в 2 % под бидом подтягивается к 1 % (было 3 %)."""
+    monkeypatch.setattr(scan.ae, '_live_bid', lambda sym: 0.76)
+    scan.stub_gate('GO')
+    scan.ae.auto_entry_scan({})
+    assert len(scan.orders) == 1, scan.text()
+    assert scan.orders[0][4] == pytest.approx(0.76 * 0.99, abs=1e-4)
+    assert 'предел 1.0%/1 ATR' in scan.text(), scan.text()
