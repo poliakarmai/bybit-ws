@@ -14,6 +14,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 REQ_FILE = ROOT / 'requirements.txt'
 LOCK_FILE = ROOT / 'requirements.lock'
@@ -94,16 +96,71 @@ def test_lock_exists_with_header_and_pins():
     assert _lock_pins(), 'requirements.lock пуст'
 
 
-def test_every_top_requirement_pinned_and_matches_installed():
-    """Все 11 верхних зависимостей закреплены ровно в установленной версии."""
+CANONICAL_PY = '/usr/bin/python3'  # интерпретатор сервиса (unit ExecStart)
+
+_REQ_FULL = re.compile(
+    r'^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*'
+    r'((?:(?:>=|==|<=|<|~=|!=)\s*[0-9][^,\s]*\s*,?\s*)*)'
+)
+
+
+def _req_specs() -> dict:
+    """{нормализованное имя: [(op, version), ...]} из requirements.txt."""
+    out = {}
+    for line in REQ_FILE.read_text(encoding='utf-8').splitlines():
+        if not line.strip() or line.strip().startswith('#'):
+            continue
+        m = _REQ_FULL.match(line)
+        assert m, f'не разобрал строку requirements.txt: {line!r}'
+        ops = []
+        for part in m.group(2).split(','):
+            part = part.strip()
+            if not part:
+                continue
+            for op in ('>=', '<=', '==', '!=', '~=', '<', '>'):
+                if part.startswith(op):
+                    ops.append((op, part[len(op):].strip()))
+                    break
+        out[_norm(m.group(1))] = ops
+    return out
+
+
+def _version_ok(version: str, ops: list) -> list:
+    """Нарушенные операторы для версии (packaging; пустой список = все ОК)."""
+    from packaging.specifiers import SpecifierSet
+
+    spec = SpecifierSet(','.join(f'{op}{ver}' for op, ver in ops))
+    return [] if spec.contains(version, prereleases=True) else [
+        f'{op}{ver}' for op, ver in ops if not SpecifierSet(f'{op}{ver}').contains(version, prereleases=True)
+    ]
+
+
+def test_every_top_requirement_pinned():
+    """Все 11 верхних зависимостей закреплены `==`, пины удовлетворяют requirements.txt."""
     pins = _lock_pins()
-    top = _top_level()
-    assert len(top) == 11, f'ожидалось 11 верхних зависимостей, разобрано {len(top)}: {top}'
+    specs = _req_specs()
+    assert len(specs) == 11, f'ожидалось 11 верхних зависимостей, разобрано {len(specs)}: {sorted(specs)}'
     problems = []
-    for name in top:
+    for name, ops in specs.items():
         if name not in pins:
             problems.append(f'{name}: нет в requirements.lock')
             continue
+        bad = _version_ok(pins[name], ops) if ops else []
+        if bad:
+            problems.append(f'{name}: пин {pins[name]} не удовлетворяет {bad}')
+    assert not problems, 'lock не соответствует требованиям:\n  ' + '\n  '.join(problems)
+
+
+@pytest.mark.skipif(
+    sys.executable != CANONICAL_PY,
+    reason='сверка lock с установленным — только в каноническом окружении сервиса '
+           '(/usr/bin/python3 3.12); в CI ставится requirements.txt (>=) на python 3.11',
+)
+def test_every_top_requirement_matches_installed():
+    """В окружении сервиса версии из lock совпадают с установленными."""
+    pins = _lock_pins()
+    problems = []
+    for name in _top_level():
         try:
             installed = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
@@ -117,6 +174,11 @@ def test_every_top_requirement_pinned_and_matches_installed():
     assert not problems, 'расхождения lock/окружение:\n  ' + '\n  '.join(problems)
 
 
+@pytest.mark.skipif(
+    sys.executable != CANONICAL_PY,
+    reason='транзитивное закрытие по метаданным окружения — только в каноническом '
+           'окружении (/usr/bin/python3 3.12)',
+)
 def test_lock_has_no_foreign_packages():
     """В lock только верхние зависимости и их транзитивное закрытие — не весь pip freeze."""
     pins = set(_lock_pins())
