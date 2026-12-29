@@ -19,7 +19,7 @@
   `deploy.sh` публикует релиз ДО рестарта, no-op при publish текущего, retention 5, Check 9 (`cwd` процесса == `current`);
   шаблон юнита `deploy/bybit-ws.service.release`.
 - **Quality gates одной командой**: `checks.sh` (ruff-ратчет 46, mypy 4 файла, shellcheck, typos, deptry, pytest),
-  CI job `quality-gates` в `.github/workflows/test.yml`; `requirements.lock` (57 пинов из `/usr/bin/python3` 3.12.3) + `scripts/gen_lock.py`.
+  CI job `quality-gates` в `.github/workflows/test.yml`; `requirements.lock` (53 пина из `/usr/bin/python3` 3.12.3, `grep -vc '^#' requirements.lock`) + `scripts/gen_lock.py`.
 
 ### Fixed
 - **`exit_reason` для time-exit**: тег `exit_tag:<sym>:<side>` пишется в `apply_time_exits` до ордера;

@@ -14,7 +14,7 @@
 | T2 причина пропуска | `2ce8a19` — `_streak_skip_message` (qty/minOrderQty/margin/leverage/mult/price/step) + метка `SIZING FLOOR` (базовый размер < minOrderQty, streak ни при чём) |
 | T3 страж тихих except | `ec03c52` — AST-страж расширен: + position_sizing, api, trailing_sl, auto_short, unified_sl; 6 голых `pass` → `log_event`; маркер `# silent-ok:` |
 | T4 golden-тесты | `162086a` — characterization на `auto_entry_scan` (6) и `check_auto_short` (7) перед рефакторингом |
-| T5 lock | `e08d8c4` — `requirements.lock` (57 пинов из `/usr/bin/python3` 3.12.3) + `scripts/gen_lock.py` + guard на untracked в `deploy.sh`; CI-фикс `b28e640` |
+| T5 lock | `e08d8c4` — `requirements.lock` (53 пина из `/usr/bin/python3` 3.12.3, `grep -vc '^#' requirements.lock`) + `scripts/gen_lock.py` + guard на untracked в `deploy.sh`; CI-фикс `b28e640` |
 | T6/T8 релизы | `91bff92`, `ec3a503` — `scripts/releases.sh` (publish/list/rollback/doctor), unit из `~/bybit-ws-releases/current`, publish ДО рестарта, no-op на текущем, retention 5, Check 9 `cwd == current`; шаблон `deploy/bybit-ws.service.release` |
 | T7 extract | `6f3b40d` — `auto_entry_scan` 631 → 433 строки, 15 гейтов-хелперов под golden |
 | fix self_learn | `49339bd` — `adjustments = None` до ветки journal (UnboundLocalError раз в сутки с 23.12 при пустом journal) |

@@ -531,7 +531,7 @@ systemctl --user restart bybit-ws
 **Решение:**
 ```bash
 # Найти источник 404 в коде
-grep -r "position/info" ~/bybit-ws/ ~/.local/lib/bybit_ws/
+grep -r "position/info" ~/bybit-ws/ ~/bybit-ws-releases/current/
 # Заменить на /v5/position/list?category=linear&symbol=SYMUSDT
 # Проверить, не используется ли в MCP-сервере или старых скриптах
 ```
@@ -597,7 +597,7 @@ cp ~/.local/share/bybit-ws/backups/state_$(date +%Y%m%d)*.db ~/.local/share/bybi
 ```bash
 # Проверить актуальные эндпоинты:
 # https://bybit-exchange.github.io/docs/v5/category
-grep -r "position/info\|funding-history\|kline_v2" ~/bybit-ws/ ~/.local/lib/bybit_ws/
+grep -r "position/info\|funding-history\|kline_v2" ~/bybit-ws/ ~/bybit-ws-releases/current/
 ```
 
 ### 7.2 HTTP 429 — Rate Limit
@@ -923,7 +923,7 @@ systemctl --user restart bybit-ws
 curl -s --connect-timeout 5 https://api.telegram.org
 
 # Увеличить таймаут (в alerts.py send_telegram_alert timeout=15):
-# grep -n "timeout=15" ~/.local/lib/bybit_ws/alerts.py
+# grep -n "timeout=15" ~/bybit-ws-releases/current/alerts.py
 ```
 
 ### Причина 4: Дедупликация глушит алерты

@@ -2,8 +2,8 @@
 
 **English** · [Русский](ROADMAP.md)
 
-> Development plan. Version: 11.5.x. Updated: **2026-12-22** (checked against code and the live DB:
-> LSTM regression, REGIME gate, ms-P0 closed, test count, RPC route count).
+> Development plan. Version 11.5.x. Updated: **2026-12-29** (checked against code and the live DB:
+> LSTM regression, REGIME gate, ms-P0 closed, test count 1013, RPC route count).
 > **Live backlog tracker — `ROADMAP.md` in the repo root** (score 8/10, T3/T4). This file — phases 8–13.
 
 ## Current status (v11.5.x)

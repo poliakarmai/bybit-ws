@@ -126,7 +126,7 @@ bybit-ws/
 │   └── adapter.py         ← SQLite → нормализованные сделки
 ├── deploy.sh             ← Деплой: чистота → test_logic_integrity (8) → test_smoke (52) → publish релиза (releases.sh) → рестарт → canary (8 health-проверок) → Check 9 (cwd процесса == current)
 ├── checks.sh             ← Все гейты одной командой: ruff-ратчет, mypy (4 файла), shellcheck, typos, deptry, pytest — её же гоняет CI (quality-gates)
-├── requirements.lock     ← 57 пинов из /usr/bin/python3 3.12.3 (scripts/gen_lock.py) — окружение сервисного интерпретатора
+├── requirements.lock     ← 53 пина из /usr/bin/python3 3.12.3 (scripts/gen_lock.py; `grep -vc '^#' requirements.lock`) — окружение сервисного интерпретатора
 ├── scripts/releases.sh   ← Релизы: publish | list | rollback | doctor (~/bybit-ws-releases/<sha>, симлинк current, retention 5)
 ├── test_smoke.py         ← 52 проверки (PASS=52/FAIL=0, замер 2026-10-18) — то, что гоняют verify.sh и deploy.sh
 ├── paper_trade.py        ← Бэктестинг на исторических данных

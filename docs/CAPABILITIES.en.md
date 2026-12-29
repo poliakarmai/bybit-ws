@@ -145,8 +145,6 @@ At startup: `PRAGMA integrity_check`.
 
 ## 13. Feature Flags
 
-| Flag | Prod | Activation plan |
-|------|------|---------------|
 | Flag | Prod (env) | Default in code | What it does |
 |------|-----------|---------------|-----------|
 | `BYBIT_ENTRY_JUDGE_ENABLED` | **1** | 0 | LLM entry judge |
