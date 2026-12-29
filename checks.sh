@@ -25,6 +25,21 @@ FAIL=0
 note_fail() { FAIL=$((FAIL + 1)); }
 hdr() { printf '\n\033[1m── %s\033[0m\n' "$1"; }
 
+# Интерпретатор: на хосте сервисный /usr/bin/python3 (в нём pytest/mypy), в CI —
+# python3 из setup-python. Берём первый, у которого есть нужные модули;
+# переопределяется через CHECKS_PYTHON.
+if [ -n "${CHECKS_PYTHON:-}" ]; then
+  PY="$CHECKS_PYTHON"
+else
+  PY=""
+  for cand in /usr/bin/python3 "$(command -v python3)"; do
+    if [ -n "$cand" ] && [ -x "$cand" ] \
+       && "$cand" -c "import pytest, mypy" >/dev/null 2>&1; then
+      PY="$cand"; break
+    fi
+  done
+  [ -n "$PY" ] || PY="$(command -v python3)"
+fi
 # ruff — ratchet: бюджет находок не растёт. Раньше: полный прогон 1705 ошибок
 # (линт не гоняли); сейчас 46 — снижать можно, поднимать нельзя.
 RUFF_BUDGET=46
@@ -39,7 +54,7 @@ else
 fi
 
 hdr "mypy (core-модули)"
-if /usr/bin/python3 -m mypy --config-file pyproject.toml 2>&1 | tail -2; then
+if "$PY" -m mypy --config-file pyproject.toml 2>&1 | tail -2; then
   echo "   ✅"
 else
   echo "   ❌"
@@ -71,7 +86,7 @@ else
 fi
 
 hdr "pytest (полный сьют, без integration)"
-if /usr/bin/python3 -m pytest -q -m "not integration" 2>&1 | tail -3; then
+if "$PY" -m pytest -q -m "not integration" 2>&1 | tail -3; then
   echo "   ✅"
 else
   echo "   ❌"
