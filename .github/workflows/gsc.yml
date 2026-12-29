@@ -15,7 +15,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0 (pinned, GSC-009)
         with:
           persist-credentials: false
-      - uses: poliakarmai/gsc@061d980a15ac24bbe314e1bafb00129c0d049215  # v1 (pinned; SHA обновлён после перезаписи истории 2026-12-12)
+      - uses: poliakarmai/gsc@1214b3edc49f1310d0408b611042fb5bfadcf7ab  # v1 (pinned; baseline-фильтр есть с 5da41cfd 09.12.2026)
         with:
           fail_on_critical: false
           deep_scan: false
+          # baseline: подавляет известные находки (накопленный долг) — в PR-коммент
+          # и в гейт идут только НОВЫЕ. Без него каждый прогон сыпал 369 находок,
+          # включая 12 ложных CRITICAL (generic-api-key на SQL-литерале 'rpc_auth_token').
+          # Обновление: один раз с baseline_write: true на ветке, потом вернуть false.
+          baseline: .gsc-baseline.json
+          baseline_write: false
