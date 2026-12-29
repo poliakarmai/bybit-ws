@@ -622,6 +622,22 @@ class StateDB:
         except (json.JSONDecodeError, TypeError):
             return row[0]
 
+    def pop_kv(self, key, default=None):
+        """Прочитать значение из kv_store и удалить запись (pop-семантика).
+
+        Возвращает default, если ключа нет; найденное значение разбирается так же,
+        как в get_kv. Чтение и удаление идут под self._lock, коммит — сразу.
+        """
+        with self._lock:
+            row = self.conn.execute("SELECT value FROM kv_store WHERE key=?", (key,)).fetchone()
+            if not row:
+                return default
+            self.conn.execute("DELETE FROM kv_store WHERE key=?", (key,))
+            self.conn.commit()
+        try:
+            return json.loads(row[0])
+        except (json.JSONDecodeError, TypeError):
+            return row[0]
 
     # ── entry diagnostics ─────────────────────────────────────
 

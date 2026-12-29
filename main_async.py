@@ -218,13 +218,34 @@ def classify_exit(exit_price, sl, tp, hold_hours, tol=SLTP_MATCH_TOL, exec_type=
         return 'TP'
     if _at(sl):
         return 'SL'
-    if hold_hours and hold_hours > 48:
-        return 'Time'
+    # Порог — от TIME_EXIT_HOURS: при 48ч ветка была недостижима навсегда, и все
+    # закрытия time-exit ложились 'NO_MATCH'. Запас 10% на задержку тика/записи.
+    if hold_hours is not None:
+        from .time_exit import TIME_EXIT_HOURS
+        if hold_hours > TIME_EXIT_HOURS * 0.9:
+            return 'Time'
     # Один 'Unknown' смешивал два разных случая и прятал диагностику
     # (12.11: 18 сделок/−$219 за 30д, разобрать нельзя).
     if not (sl or tp):
         return 'NO_LEVELS'
     return 'NO_MATCH'
+
+
+def _tagged_exit_reason(sym, entry_side, closed_ts):
+    """Причина выхода из тега time_exit (свежий, ≤3600с) или None.
+
+    Тег пишет apply_time_exits ДО ордера: по цене закрытия time-exit не отличить
+    от 'NO_MATCH', а hold из closed-pnl бывает мусорным (createdTime ≈ updatedTime).
+    Тег читается с удалением (pop) — в том числе устаревший, чтобы не всплыл позже.
+    """
+    tag = sync_db.pop_kv(f'exit_tag:{sym}:{entry_side}')
+    if not isinstance(tag, dict):
+        return None
+    try:
+        fresh = int(closed_ts) - int(tag.get('ts') or 0) <= 3600
+    except (TypeError, ValueError):
+        return None
+    return tag.get('reason') if fresh else None
 
 
 def _import_bybit_trades(data_dir):
@@ -284,7 +305,7 @@ def _import_bybit_trades(data_dir):
                     imported += 1
                     existing_keys.add(key)
                     # ── SQLite: запись в trade_history для self-learn ──
-                    entry_ts_raw = int(item.get('createdTime', 0))
+                    entry_ts_raw = int(item.get('createdTime') or 0)
                     hold_h = (ts_val - entry_ts_raw/1000) / 3600 if entry_ts_raw else None
                     if hold_h is not None and hold_h <= 0:
                         hold_h = None  # мусор (createdTime≈closedTime) — не пишем 0.0
@@ -297,8 +318,10 @@ def _import_bybit_trades(data_dir):
                     sltp = sync_db.get_position_sltp(
                         sym, entry_side,
                         entry_price=float(item.get('avgEntryPrice') or 0) or None) or {}
-                    exit_reason = classify_exit(price, sltp.get('sl'), sltp.get('tp'), hold_h,
-                                                exec_type=item.get('execType'))
+                    exit_reason = _tagged_exit_reason(sym, entry_side, ts_val)
+                    if exit_reason is None:
+                        exit_reason = classify_exit(price, sltp.get('sl'), sltp.get('tp'), hold_h,
+                                                    exec_type=item.get('execType'))
                     # Раньше эти закрытия молча падали в 'Unknown' и всплывали
                     # только при разборе PnL. Теперь причина видна в SSOT-логе.
                     if exit_reason in ('NO_LEVELS', 'NO_MATCH'):
