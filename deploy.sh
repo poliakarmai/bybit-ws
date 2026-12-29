@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # deploy.sh — деплой bybit-ws: тесты → рестарт → canary
-# Сервис работает из WorkingDirectory (~/bybit-ws), без staging-копий.
+# Сервис работает из WorkingDirectory (~/bybit-ws-releases/current) — симлинка на релиз-
+# снапшот коммита (scripts/releases.sh publish, git archive); ~/bybit-ws — только репо.
 # Использование: bash deploy.sh [--force]
 set -euo pipefail
 

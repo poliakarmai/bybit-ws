@@ -111,7 +111,7 @@ print(r['result']['list'][0]['totalEquity'] if r['retCode']==0 else r)
 ```bash
 # Install as a systemd service
 mkdir -p ~/.config/systemd/user
-cp deploy/bybit-ws.service ~/.config/systemd/user/
+cp deploy/bybit-ws.service.release ~/.config/systemd/user/bybit-ws.service   # WorkingDirectory=~/bybit-ws-releases/current
 systemctl --user daemon-reload
 systemctl --user enable --now bybit-ws
 
@@ -199,9 +199,11 @@ Yes. The engine does not interfere with manual trades. However:
 ```bash
 cd ~/bybit-ws
 git pull
-python3 test_smoke.py
-bash deploy.sh        # atomic deployment with checks
+bash deploy.sh          # logic → smoke → publish release → restart → 8 canary checks → Check 9
+bash scripts/releases.sh list   # releases; rollback — scripts/releases.sh rollback
 ```
+Before the first run on the release scheme: the unit is `deploy/bybit-ws.service.release`
+(`WorkingDirectory=%h/bybit-ws-releases/current`), see `deploy/README-releases.md`.
 
 ---
 

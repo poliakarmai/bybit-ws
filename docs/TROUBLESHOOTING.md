@@ -100,16 +100,15 @@ sudo kill $(lsof -ti:8766)
 
 **Симптом:** `ModuleNotFoundError: No module named 'bybit_ws'` при запуске из systemd.
 
-**Причина:** systemd указывает на `~/.local/lib/bybit_ws/`, но модули не синхронизированы.
+**Причина:** юнит `bybit-ws` смотрит в `~/bybit-ws-releases/current` (симлинк на релиз
+`~/bybit-ws-releases/<sha>/`), а в `current` нет `bybit_ws/main_async.py` — битый или пустой релиз.
 
 **Решение:**
 ```bash
-# Синхронизировать установленную копию
-cd ~/bybit-ws
-cp *.py ~/.local/lib/bybit_ws/
-cp -r bybit_ws/ ~/.local/lib/bybit_ws/
-# Проверить
-ls ~/.local/lib/bybit_ws/__init__.py
+readlink ~/bybit-ws-releases/current      # куда смотрит
+ls ~/bybit-ws-releases/current/bybit_ws/main_async.py   # должен существовать
+bash scripts/releases.sh doctor           # current, pid_cwd, current_matches_process
+bash scripts/releases.sh rollback         # вернуть предыдущий релиз (или publish заново)
 ```
 
 ### Причина 6: `ImportError` из-за отсутствующих зависимостей
@@ -745,26 +744,27 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8766/config | python3 -m
 ### Симптомы
 - После редактирования `.py` файлов изменения не применяются
 - `ModuleNotFoundError` после обновления
-- Разные версии кода в `~/bybit-ws/` и `~/.local/lib/bybit_ws/`
+- Сервис работает на старом коде, хотя в `~/bybit-ws` правки есть
 
-### Причина 1: Редактирование не того файла
+### Причина 1: правка в репо не попала в релиз (с 29.12 сервис живёт на релизах)
 
-**Объяснение:** systemd-сервис запускает код из `~/.local/lib/bybit_ws/`, а не из `~/bybit-ws/`. Редактирование файлов в репо не даёт эффекта без синхронизации.
+**Объяснение:** systemd-сервис запускается из `~/bybit-ws-releases/current` — симлинка на
+релиз-снапшот `~/bybit-ws-releases/<sha>/` (`git archive` коммита), а не из `~/bybit-ws`.
+Правка файла в репо без коммита и `publish` в сервис не попадает; `~/bybit-ws` — репозиторий
+и рабочее дерево, НЕ каталог, откуда исполняется код.
 
 **Решение:**
 ```bash
-# Синхронизировать все .py файлы:
 cd ~/bybit-ws
-cp *.py ~/.local/lib/bybit_ws/
-cp -r bybit_ws/ ~/.local/lib/bybit_ws/
-cp -r risk/ ~/.local/lib/bybit_ws/
-cp -r web/ ~/.local/lib/bybit_ws/
-
-# Перезапустить сервис:
+git commit -am "..."                       # publish требует чистого дерева
+bash deploy.sh                             # publish релиза → рестарт → canary → Check 9
+# или вручную:
+bash scripts/releases.sh publish           # git archive HEAD → releases/<sha> → current
 systemctl --user restart bybit-ws
 
-# Проверить версию:
-curl http://127.0.0.1:8766/rpc/paths | python3 -c "import json,sys; print(json.load(sys.stdin)['sync_command'])"
+# Проверить, что процесс реально на current:
+bash scripts/releases.sh doctor            # pid_cwd, current_matches_process
+readlink /proc/$(systemctl --user show -p MainPID --value bybit-ws)/cwd
 ```
 
 ### Причина 2: `pip install -e` создал симлинки
@@ -783,6 +783,8 @@ pip install -e ~/bybit-ws
 # Проверить симлинки:
 ls -la ~/.local/lib/bybit_ws/
 ```
+`~/.local/lib/bybit_ws` с 21.12 — просто симлинк на `~/bybit-ws/bybit_ws` (probe-дерево),
+код сервиса от него не зависит.
 
 ### Причина 3: Забыли перезапустить сервис
 

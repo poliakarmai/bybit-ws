@@ -40,7 +40,7 @@
  │   │   └─ Risk Manager (CB, margin, max pos, banned)
  │   ├─ Auto-TP (ATR-based: 1.0×/2.0×/3.0× ATR)
  │   ├─ TP/SL Self-Check (прямой REST)
- │   ├─ Time-Based Exit (6h/48h)
+ │   ├─ Time-Based Exit (6h/24h)
  │   ├─ Post-trade cluster analysis (раз в сутки)
  │   └─ Journal insights (раз в сутки)
  ├─ Self-learning (event-driven: ≥10 сделок и ≥6ч с прошлого прогона, иначе fallback 24ч)
@@ -252,13 +252,19 @@ web/proxy_server.py (:8765)
 
 ## Деплой
 
+Сервис запускается из `~/bybit-ws-releases/current` — симлинка на релиз-снапшот коммита
+(`~/bybit-ws-releases/<short_sha>/`, `git archive`). `~/bybit-ws` — только репозиторий.
+
 ```bash
-1. cp state.db state.db.bak           # backup
-2. git pull                            # new code
-3. bash deploy.sh --force              # atomic symlink swap + tests
-4. systemctl --user restart bybit-ws
-5. curl http://127.0.0.1:8766/health  # verify
+bash deploy.sh                         # чистота → logic → smoke → publish релиза → рестарт → canary 8 → Check 9
+bash scripts/releases.sh list          # релизы на диске, `*` — current (retention 5)
+bash scripts/releases.sh rollback      # откат current на предыдущий релиз + рестарт + canary
+bash scripts/releases.sh doctor        # current, pid_cwd, current_matches_process
+curl http://127.0.0.1:8766/health      # verify
 ```
+
+`deploy.sh` публикует релиз ДО рестарта (иначе рестарт поднимет старый `current`) и проверяет
+Check 9: `cwd` процесса == `current`. Подробности — `deploy/README-releases.md`.
 
 ## Retry Policy (Bybit API)
 

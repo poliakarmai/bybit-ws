@@ -112,7 +112,7 @@ print(r['result']['list'][0]['totalEquity'] if r['retCode']==0 else r)
 ```bash
 # Установка как systemd-сервис
 mkdir -p ~/.config/systemd/user
-cp deploy/bybit-ws.service ~/.config/systemd/user/
+cp deploy/bybit-ws.service.release ~/.config/systemd/user/bybit-ws.service   # WorkingDirectory=~/bybit-ws-releases/current
 systemctl --user daemon-reload
 loginctl enable-linger $USER        # чтобы бот жил после выхода из SSH
 systemctl --user enable --now bybit-ws
@@ -201,9 +201,11 @@ TG_CHAT_ID=123456789
 ```bash
 cd ~/bybit-ws
 git pull
-python3 test_smoke.py
-bash deploy.sh        # атомарный деплой с проверками
+bash deploy.sh          # logic → smoke → publish релиза → рестарт → canary 8 → Check 9
+bash scripts/releases.sh list   # релизы; откат — scripts/releases.sh rollback
 ```
+Перед первым запуском на релизной схеме: юнит — `deploy/bybit-ws.service.release`
+(`WorkingDirectory=%h/bybit-ws-releases/current`), см. `deploy/README-releases.md`.
 
 ---
 

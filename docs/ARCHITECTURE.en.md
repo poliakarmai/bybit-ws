@@ -40,7 +40,7 @@ CYCLE (30s)
  │   │   └─ Risk Manager (CB, margin, max pos, banned)
  │   ├─ Auto-TP (ATR-based: 1.0×/2.0×/3.0× ATR)
  │   ├─ TP/SL Self-Check (direct REST)
- │   ├─ Time-Based Exit (6h/48h)
+ │   ├─ Time-Based Exit (6h/24h)
  │   ├─ Post-trade cluster analysis (once a day)
  │   └─ Journal insights (once a day)
  ├─ Self-learning (event-driven: ≥10 trades and ≥6h since the previous run, otherwise 24h fallback)
@@ -252,13 +252,19 @@ web/proxy_server.py (:8765)
 
 ## Deployment
 
+The service runs from `~/bybit-ws-releases/current` — a symlink to a release snapshot of a commit
+(`~/bybit-ws-releases/<short_sha>/`, `git archive`). `~/bybit-ws` is the repository only.
+
 ```bash
-1. cp state.db state.db.bak           # backup
-2. git pull                            # new code
-3. bash deploy.sh --force              # atomic symlink swap + tests
-4. systemctl --user restart bybit-ws
-5. curl http://127.0.0.1:8766/health  # verify
+bash deploy.sh                         # cleanliness → logic → smoke → publish release → restart → 8 canary checks → Check 9
+bash scripts/releases.sh list          # releases on disk, `*` — current (retention 5)
+bash scripts/releases.sh rollback      # switch current to the previous release + restart + canary
+bash scripts/releases.sh doctor        # current, pid_cwd, current_matches_process
+curl http://127.0.0.1:8766/health      # verify
 ```
+
+`deploy.sh` publishes the release BEFORE the restart (otherwise the restart brings up the old
+`current`) and runs Check 9: process `cwd` == `current`. Details — `deploy/README-releases.md`.
 
 ## Retry Policy (Bybit API)
 
