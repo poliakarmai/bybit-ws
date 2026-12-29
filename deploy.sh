@@ -38,7 +38,15 @@ python3 test_smoke.py || {
     exit 1
 }
 
-# ── 4. Graceful рестарт ──
+# ── 4. Релиз-снапшот кода (scripts/releases.sh) ДО рестарта ──
+# publish обязан идти раньше рестарта: если unit смотрит в ~/bybit-ws-releases/current,
+# то рестарт поднимет старый релиз, а publish переключит current уже после.
+# Сбой publish деплой не отменяет — только предупреждение.
+echo "📦 publish релиза..."
+bash "$REPO/scripts/releases.sh" publish --from "$(git rev-parse HEAD)" \
+    || echo "⚠️ publish releases: failed (deploy продолжается)"
+
+# ── 5. Graceful рестарт ──
 echo "🔄 Рестарт сервиса..."
 START_TS=$(date +%s)
 systemctl --user stop bybit-ws
@@ -63,7 +71,7 @@ for _ in $(seq 1 60); do
     sleep 3
 done
 
-# ── 5. Canary monitoring ──
+# ── 6. Canary monitoring ──
 MAX_CHECKS=8
 MAX_HEALTH_AGE=60
 
@@ -89,13 +97,32 @@ for i in $(seq 1 $MAX_CHECKS); do
     echo "  ✅ Check $i: OK (health_age=${health_age}s)"
 done
 
+# ── Check 9: процесс реально работает из current ──
+# is-active и readlink current недостаточны: нужен cwd живого процесса
+# (ExecMainPID), иначе рестарт мог поднять старый каталог. Пока unit не
+# переключён на ~/bybit-ws-releases (WorkingDirectory = %h/bybit-ws) — soft-warn.
+cur=$(readlink "$HOME/bybit-ws-releases/current" 2>/dev/null || true)
+pid=$(systemctl --user show bybit-ws -p ExecMainPID --value 2>/dev/null || true)
+cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null || true)
+WD=$(systemctl --user show bybit-ws -p WorkingDirectory --value 2>/dev/null || true)
+if [ -z "$cur" ] || [ -z "$cwd" ]; then
+    echo "⚠️ Check 9: cwd процесса (${cwd:-неизвестно}) или current (${cur:-не задан}) недоступны — пропуск"
+elif [ "$cwd" != "$cur" ]; then
+    case "$WD" in
+        *bybit-ws-releases*)
+            echo "❌ Check 9: cwd процесса ($cwd) != current ($cur)"
+            exit 1
+            ;;
+        *)
+            echo "⚠️ Check 9: cwd ($cwd) != current ($cur) — unit ещё на ~/bybit-ws (норм до переключения)"
+            ;;
+    esac
+else
+    echo "  ✅ Check 9: cwd процесса == current ($cur)"
+fi
+
 echo "✅ Деплой успешен"
 git rev-parse HEAD > ~/.local/share/bybit-ws/.last_deploy_sha
 echo "Записан SHA: $(git rev-parse --short HEAD)"
 echo "   Версия: $(git -C "$REPO" rev-parse --short HEAD)"
-
-# Релиз-снапшот кода (scripts/releases.sh): деплой уже состоялся, поэтому сбой
-# publish не должен его отменять — только предупреждение.
-bash "$REPO/scripts/releases.sh" publish --from "$(git rev-parse HEAD)" \
-    || echo "⚠️ publish releases: failed (deploy ok)"
 exit 0

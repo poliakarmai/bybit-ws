@@ -165,12 +165,12 @@ def test_publish_preserves_symlinks(env_setup):
     assert helper.read_text(encoding='utf-8') == 'VALUE = 1\n', 'симлинк ведёт не на файл релиза'
 
 
-def test_deploy_calls_publish_after_success_without_failing_deploy():
-    """deploy.sh вызывает releases.sh publish после успешного деплоя, сбой publish не фатален."""
+def test_deploy_calls_publish_before_restart_without_failing_deploy():
+    """deploy.sh публикует релиз ДО рестарта; сбой publish деплой не отменяет."""
     text = DEPLOY.read_text(encoding='utf-8')
     assert 'releases.sh" publish' in text, 'в deploy.sh нет вызова scripts/releases.sh publish'
     publish_idx = text.index('releases.sh" publish')
-    assert publish_idx > text.index('✅ Деплой успешен'), 'publish стоит до успешного завершения деплоя'
-    tail = text[publish_idx:]
-    assert '|| echo' in tail, 'сбой publish отменит уже состоявшийся деплой'
+    assert publish_idx < text.index('systemctl --user stop'), 'publish стоит после рестарта'
+    tail = text[publish_idx:publish_idx + 400]
+    assert '|| echo' in tail, 'сбой publish отменит деплой'
     assert '--from' in tail and 'rev-parse HEAD' in tail

@@ -20,6 +20,7 @@ RELEASES_DIR="${BYBIT_RELEASES_DIR:-$HOME/bybit-ws-releases}"
 CURRENT="$RELEASES_DIR/current"
 HEALTH_FILE="${BYBIT_HEALTH_FILE:-$HOME/.local/share/bybit-ws/health.txt}"
 NO_RESTART="${BYBIT_NO_RESTART:-0}"
+RETENTION="${BYBIT_RELEASE_RETENTION:-5}"
 UNIT="bybit-ws"
 MAX_CHECKS=8
 MAX_HEALTH_AGE=60
@@ -42,6 +43,28 @@ _current_name() {
     local target
     target=$(readlink "$CURRENT" 2>/dev/null || true)
     [ -n "$target" ] && basename "$target"
+}
+
+# ── retention ──────────────────────────────────────────────────────────────
+# Оставить RETENTION самых свежих релизов (по mtime) + тот, на который смотрит
+# current: его нельзя удалять, пока процесс работает из этого каталога.
+_prune_releases() {
+    local cur paths total i name path
+    cur=$(_current_name)
+    paths=$(_release_dirs | tac)   # свежие в начале
+    total=$(printf '%s\n' "$paths" | grep -c . || true)
+    [ "$total" -gt "$RETENTION" ] || return 0
+
+    i=0
+    while IFS= read -r path; do
+        [ -n "$path" ] || continue
+        i=$((i + 1))
+        name=$(basename "$path")
+        [ "$i" -le "$RETENTION" ] && continue
+        [ "$name" = "$cur" ] && continue
+        rm -rf "$path"
+        echo "🧹 удалён старый релиз: $name"
+    done <<< "$paths"
 }
 
 # ── publish ────────────────────────────────────────────────────────────────
@@ -73,6 +96,15 @@ cmd_publish() {
     target="$RELEASES_DIR/$short"
     tmp="$RELEASES_DIR/.tmp-$short-$$"
 
+    # Релиз уже опубликован и на него смотрит current: переписывать каталог
+    # нельзя — из него работает живой процесс (cwd). Выходим до любых rm.
+    if [ -d "$target" ] && [ -L "$CURRENT" ] && [ "$(_current_name)" = "$short" ]; then
+        echo "ℹ️  $short уже опубликован (current)"
+        echo "   sha=$sha"
+        echo "   target=$target"
+        exit 0
+    fi
+
     mkdir -p "$RELEASES_DIR"
     rm -rf "$tmp"
     mkdir -p "$tmp"
@@ -93,7 +125,10 @@ cmd_publish() {
     ln -sfn "$target" "$CURRENT"
 
     echo "✅ published $short -> $target"
+    echo "   sha=$sha"
     echo "   current -> $target"
+
+    _prune_releases
 }
 
 # ── list ───────────────────────────────────────────────────────────────────
@@ -233,13 +268,27 @@ cmd_rollback() {
 }
 
 # ── doctor ─────────────────────────────────────────────────────────────────
+# cwd живого процесса сервиса: readlink /proc/<ExecMainPID>/cwd.
+_pid_cwd() {
+    local pid
+    pid=$(systemctl --user show "$UNIT" -p ExecMainPID --value 2>/dev/null || true)
+    [ -n "$pid" ] && [ "$pid" != "0" ] || { echo "(неизвестно)"; return 0; }
+    readlink "/proc/$pid/cwd" 2>/dev/null || echo "(неизвестно)"
+}
+
 cmd_doctor() {
-    local cur paths count=0 age
+    local cur paths count=0 age pid_cwd matches
     cur=$(readlink "$CURRENT" 2>/dev/null || true)
     paths=$(_release_dirs)
     while IFS= read -r _; do
         [ -n "$_" ] && count=$((count + 1))
     done <<< "$paths"
+
+    pid_cwd=$(_pid_cwd)
+    matches=no
+    if [ -n "$cur" ] && [ "$pid_cwd" = "$cur" ]; then
+        matches=yes
+    fi
 
     echo "releases_dir: $RELEASES_DIR"
     echo "current:      ${cur:-(не задан)}"
@@ -247,6 +296,8 @@ cmd_doctor() {
         echo "⚠️  current указывает в несуществующий каталог"
     fi
     echo "релизов:      $count"
+    echo "pid_cwd:      $pid_cwd"
+    echo "current_matches_process: $matches"
     if [ -f "$HEALTH_FILE" ]; then
         age=$(( $(date +%s) - $(stat -c %Y "$HEALTH_FILE") ))
         echo "health_age:   ${age}s"
