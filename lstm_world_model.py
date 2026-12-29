@@ -465,7 +465,7 @@ def predict_world(symbol='BTCUSDT', days=30):
     model.eval()
 
     try:
-        ckpt = torch.load(WORLD_MODEL_PATH, map_location='cpu')
+        ckpt = torch.load(WORLD_MODEL_PATH, map_location='cpu', weights_only=True)
         model.load_state_dict(ckpt['model_state'])
     except Exception as e:
         print(f"❌ Ошибка загрузки модели: {e}")
@@ -571,7 +571,7 @@ def _ensure_world_model():
 
     model = LSTMWorldModel()
     model.eval()
-    ckpt = torch.load(WORLD_MODEL_PATH, map_location='cpu')
+    ckpt = torch.load(WORLD_MODEL_PATH, map_location='cpu', weights_only=True)
     model.load_state_dict(ckpt['model_state'])
 
     import json

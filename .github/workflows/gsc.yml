@@ -19,3 +19,9 @@ jobs:
         with:
           fail_on_critical: false
           deep_scan: false
+          # baseline: подавляет известные находки (накопленный долг) — в PR-коммент
+          # и в гейт идут только НОВЫЕ. Без него каждый прогон сыпал 369 находок,
+          # включая 12 ложных CRITICAL (generic-api-key на SQL-литерале 'rpc_auth_token').
+          # Обновление: один раз с baseline_write: true на ветке, потом вернуть false.
+          baseline: .gsc-baseline.json
+          baseline_write: false
