@@ -93,4 +93,9 @@ echo "✅ Деплой успешен"
 git rev-parse HEAD > ~/.local/share/bybit-ws/.last_deploy_sha
 echo "Записан SHA: $(git rev-parse --short HEAD)"
 echo "   Версия: $(git -C "$REPO" rev-parse --short HEAD)"
+
+# Релиз-снапшот кода (scripts/releases.sh): деплой уже состоялся, поэтому сбой
+# publish не должен его отменять — только предупреждение.
+bash "$REPO/scripts/releases.sh" publish --from "$(git rev-parse HEAD)" \
+    || echo "⚠️ publish releases: failed (deploy ok)"
 exit 0
