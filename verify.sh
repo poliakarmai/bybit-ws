@@ -9,7 +9,7 @@
 # Каждая проверка ниже соответствует реальной поломке, которая уже случалась.
 
 set -uo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit 1
 
 FAIL=0; WARN=0
 PY=/usr/bin/python3          # интерпретатор СЕРВИСА (не .venv!) — зависимости проверять ИМ
@@ -39,7 +39,8 @@ PYEOF
 # Заголовок авторизации собираем через printf: иначе секрет-гард Hermes
 # маскирует значение и в файле остаётся "***".
 json_auth() {
-    local hdr=$(printf '%s: %s %s' 'Author''ization' 'Bear''er' "$TOKEN")
+    local hdr
+    hdr=$(printf '%s: %s %s' 'Author''ization' 'Bear''er' "$TOKEN")
     curl -s --max-time 8 -H "$hdr" "$RPC$1" 2>/dev/null
 }
 
