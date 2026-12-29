@@ -284,14 +284,16 @@ def margin_for_strategy(strategy: str, score: float = 5.5,
     try:
         from .protections import lock_reason
         _lock = lock_reason(symbol)
-    except Exception: _lock = None  # замки не должны ломать сайзинг
+    except Exception as e:  # замки не должны ломать сайзинг (fail-open)
+        _lock = None
+        log_event(f'⚠️ protections lock_reason failed: {type(e).__name__}: {e}')
     if _lock:
         # Лог отдельно: сломанный логгер не должен отменять замок (fail-closed).
         try:
             from .protections import announce_lock
             announce_lock(symbol, _lock)
-        except Exception:
-            pass
+        except Exception as e:
+            log_event(f'⚠️ protections: announce_lock сломался: {type(e).__name__}: {e}')
         return 0
 
     # ATR-режим
@@ -322,8 +324,8 @@ def _shadow_corr(symbol, margin):
     if symbol:
         try:
             check_correlation_shadow(symbol, margin)
-        except Exception:
-            pass
+        except Exception as e:
+            log_event(f'⚠️ корреляция: shadow сломался: {type(e).__name__}: {e}')
     return margin
 
 
@@ -338,8 +340,8 @@ def _load_atr_cache() -> dict:
         if ATR_CACHE_FILE.exists():
             with open(ATR_CACHE_FILE) as f:
                 return json.load(f)
-    except Exception:
-        pass
+    except Exception as e:
+        log_event(f'⚠️ atr_cache: чтение {ATR_CACHE_FILE} не удалось: {type(e).__name__}: {e}')
     return {}
 
 
@@ -349,8 +351,8 @@ def _save_atr_cache(cache: dict):
         with open(tmp, 'w') as f:
             json.dump(cache, f, indent=2)
         os.replace(tmp, str(ATR_CACHE_FILE))
-    except Exception:
-        pass
+    except Exception as e:
+        log_event(f'⚠️ atr_cache: запись {ATR_CACHE_FILE} не удалась: {type(e).__name__}: {e}')
 
 
 def get_atr(symbol: str, interval: str = 'D', period: int = 14) -> float | None:

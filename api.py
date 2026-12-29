@@ -878,6 +878,6 @@ def get_bb_data_unified(symbol: str, interval: str = 'D', period: int = 20, std:
         ex = get_exchange()
         if ex.name != 'bybit':
             return ex.get_bb(symbol, interval, period, std)
-    except Exception:
-        pass
+    except Exception as e:
+        log_event(f'⚠️ get_bb_data_unified: адаптер недоступен, fallback на bybit: {type(e).__name__}: {e}')
     return get_bb_data(symbol, interval)

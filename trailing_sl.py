@@ -21,8 +21,8 @@ def _get_bb_ws(symbol, interval='W'):
                 bb = ws_get_bb(symbol, interval)
                 if bb and bb.get('lower', 0) > 0:
                     return bb
-        except Exception:
-            pass
+        except Exception as e:
+            log_event(f'⚠️ ws bb {symbol} {interval}: fallback на REST ({type(e).__name__}: {e})')
     # Fallback: REST
     return get_bb_data(symbol, interval)
 
