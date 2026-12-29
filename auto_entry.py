@@ -1190,6 +1190,298 @@ def _sizing_floor_message(sym: str, margin: float, lev, price: float) -> str:
             f'(streak не при чём)')
 
 
+def _ensemble_gate(sym: str, s: dict, bb2: dict, regime_name: str,
+                   regime_conf: float) -> tuple[str | None, bool]:
+    """Фаза 5.6: ансамбль RF+LSTM+RL — (decision|None, skip)."""
+    ensemble_decision = None
+    if ML_ENABLED:
+        try:
+            from .ensemble import ensemble_should_enter as _ensemble_check
+            market_state = {
+                'regime': regime_name, 'regime_conf': regime_conf,
+                'mtf_confluence': s.get('mtf', {}).get('confluence', 2) if 'mtf' in s else 2,
+                'days_since_entry': 0, 'daily_return': 0.0,
+            }
+            signal_data = {
+                'score': s.get('score', 25), 'bb_pos': s.get('bb_pos', 50),
+                'bb_width': s.get('bb_width', 10), 'price': s.get('cur', 0),
+                'lower_bb': bb2.get('lower', 0), 'upper_bb': bb2.get('upper', 0),
+                'middle_bb': bb2.get('middle', 0),
+                'entry': s.get('cur', 0), 'timeframe': 'D', 'mode': 'long',
+                'funding': s.get('funding', 0.0),
+            }
+            ens_enter, ens_conf, ens_details = _ensemble_check(signal_data, market_state)
+            if not ens_enter:
+                ws = ens_details['weighted_score']
+                th = ens_details['threshold']
+                log_event(f'🤖 Ensemble skip {sym}: score={ws:.2f}<{th}')
+                return None, True
+            ensemble_decision = f'Ensemble({ens_conf:.0%})'
+        except Exception as e:
+            log_event(f'⚠️ Ensemble error for {sym} — fallback to heuristic: {e}')
+    return ensemble_decision, False
+
+
+def _ob_gate(sym: str, s: dict, regime_name: str) -> bool:
+    """Orderbook imbalance filter (27.06): False — вход блокируется."""
+    try:
+        from .orderbook_filter import (
+            get_orderbook_imbalance,
+            should_enter_by_imbalance,
+        )
+        ob_ok, ob_reason = should_enter_by_imbalance(sym, 'Buy', regime_name)
+        if not ob_ok:
+            log_event(f'📊 OB BLOCK {sym}: {ob_reason}')
+            # Контрфакт: фильтр требует перевеса покупателей, а на падающем
+            # рынке стакан 0.48-0.50 режет ВСЕ лонги. Без этих записей не
+            # ответить, спасает фильтр или душит — данные копятся в
+            # counterfactual_entries, порог не трогаем до цифр.
+            try:
+                from .state_db import db as _sdb
+                _sdb.log_counterfactual(sym, 'Buy', s['score'], s['bb_pos'],
+                                        s['cur'], get_orderbook_imbalance(sym),
+                                        f'ob:{ob_reason}')
+            except Exception as e:
+                log_event(f'⚠️ auto_entry: counterfactual entry log: {type(e).__name__}: {e}')
+            return False
+    except Exception as e:
+        log_event(f'⚠️ auto_entry: orderbook imbalance filter: {type(e).__name__}: {e}')
+    return True
+
+
+def _volume_gate(sym: str) -> bool:
+    """Volume confirmation filter (28.06): False — вход блокируется."""
+    try:
+        from .volume_filter import volume_ok
+        vol_ok, vol_reason = volume_ok(sym)
+        if not vol_ok:
+            log_event(f'📊 VOL BLOCK {sym}: {vol_reason}')
+            return False
+    except Exception as e:
+        log_event(f'⚠️ auto_entry: volume filter: {type(e).__name__}: {e}')
+    return True
+
+
+def _judge_gate(sym: str, s: dict, price: float, bb2: dict, regime_name: str) -> bool:
+    """Фаза 6.8: cross-model entry judge (Nemotron): True — вход разрешён."""
+    try:
+        from .entry_judge import should_enter as judge_should_enter
+        # Ориентир SL для судьи: auto_sl ставит LONG-SL от mark*0.95, а не
+        # от BB lower. Лимитка стоит на 10-12% ниже BB lower (дисконт входа),
+        # поэтому прежний _est_sl = lower*0.95 оказывался ВЫШЕ цены входа —
+        # судья справедливо блокировал 100% лонгов «SL не с той стороны».
+        _est_sl = round(price * 0.95, 8)
+        can_enter, judge_reason = judge_should_enter(
+            symbol=sym, side='Buy', score=s['score'],
+            bb_pos=s['bb_pos'], entry_price=price,
+            cur_price=s.get('cur', price),
+            sl_price=_est_sl,
+            funding_rate=s.get('funding', 0.0),
+            bb_lower=bb2.get('lower', 0), bb_upper=bb2.get('upper', 0),
+            mtf_confluence=s.get('mtf', {}).get('confluence', 0) if 'mtf' in s else 0,
+            regime=regime_name,
+        )
+        if not can_enter:
+            log_event(f'🧑‍⚖️ ENTRY JUDGE BLOCK {sym}: {judge_reason}')
+            return False
+    except Exception as e:
+        log_event(f'⚠️ entry_judge {sym}: {e}')
+        return False  # fail-closed: при ошибке судьи — не входим
+    return True
+
+
+def _corr_gate(sym: str, positions: dict) -> float:
+    """Correlation-adjusted sizing (27.06): множитель 0.5/1.0 или -1 при блоке."""
+    corr_sizer = 1.0
+    if positions:
+        try:
+            from .correlation import max_corr_with_open
+            max_c, corr_sym = max_corr_with_open(sym, positions)
+            if max_c > 0.85:
+                log_event(f'🔗 CORR BLOCK {sym}: r={max_c:+.2f} с {corr_sym} > 0.85 (концентрация)')
+                return -1
+            elif max_c > 0.70:
+                corr_sizer = 0.5
+                log_event(f'🔗 CORR {sym}: r={max_c:+.2f} с {corr_sym} → size ×0.5')
+            elif max_c < -0.70:
+                log_event(f'🔗 HEDGE {sym}: r={max_c:+.2f} с {corr_sym} (отрицательная — диверсификация)')
+        except Exception as e:
+            # fail-closed: без корреляционной проверки не входим
+            log_event(f'⚠️ CORR CHECK FAILED {sym}: {e} — вход заблокирован')
+            return -1
+    return corr_sizer
+
+
+def _chase_gate(sym: str) -> bool:
+    """Anti-chasing: False — монета уже разогналась >CHASE_PCT%."""
+    try:
+        from bybit_ws.chase_guard import is_chasing
+        _k = bybit('GET', f'/v5/market/kline?category=linear&symbol={sym}&interval=D&limit={CHASE_LOOKBACK + 3}')
+        if _k and _k.get('retCode') == 0:
+            _closes = [float(c[4]) for c in reversed(_k['result'].get('list', []))]
+            if is_chasing(_closes, CHASE_PCT, CHASE_LOOKBACK):
+                log_event(f'⛔ CHASE BLOCK {sym}: рост >{CHASE_PCT}% за {CHASE_LOOKBACK} свечей')
+                return False
+    except Exception as e:
+        log_event(f'⚠️ chase guard failed for {sym}: {e} — вход заблокирован')
+        return False
+    return True
+
+
+def _daily_limit_gate(sym: str) -> bool:
+    """Anti-overtrading: False — дневной лимит LONG-входов исчерпан."""
+    try:
+        from bybit_ws.trade_limits import allow_by_daily_count
+        _today = _count_today_entries()
+        _ok, _reason = allow_by_daily_count(_today, MAX_DAILY_TRADES)
+        if not _ok:
+            log_event(f'⛔ DAILY LIMIT {sym}: {_reason} ({_today}/{MAX_DAILY_TRADES})')
+            return False
+    except Exception as e:
+        log_event(f'⚠️ daily-limit check failed for {sym}: {e} — вход заблокирован')
+        return False
+    return True
+
+
+def _streak_gate() -> bool:
+    """v4: streak check — False, если входы заблокированы серией лосей."""
+    try:
+        from bybit_ws.journal.self_learn import get_streak_status
+        streak = get_streak_status()
+        if streak.get("blocked"):
+            log_event(f'🛑 STREAK BLOCK: {streak["consecutive_losses"]} losses — входы заблокированы на {streak["remaining_hours"]:.1f}ч')
+            return False
+    except Exception as e:
+        log_event(f'⚠️ auto_entry: streak block check: {type(e).__name__}: {e}')
+    return True
+
+
+def _cooldown_gate(sym: str) -> bool:
+    """Кулдаун после SL по символу: False — вход ещё заблокирован."""
+    cooldown = _load_cooldown()
+    cfg = Config()
+    cooldown_sl = cfg.strategy.long.get('cooldown_after_sl', 14400)
+    if sym in cooldown:
+        elapsed = time.time() - cooldown[sym]
+        if elapsed < cooldown_sl:
+            return False
+    return True
+
+
+def _blacklist_gate(sym: str) -> bool:
+    """Перманентный blacklist: False — символ в списке «не входить вообще»."""
+    from .symbol_blacklist import is_blacklisted as _is_blacklisted
+    if _is_blacklisted(sym):
+        log_event(f'🚫 auto_entry: {sym} в blacklist — пропускаю')
+        return False
+    return True
+
+
+def _open_limit_gate(sym: str) -> bool:
+    """Уже висит лимитка на вход по символу — вторую не ставим (False)."""
+    # Прецедент 12.11: XRPUSDT получил два ордера (0.9069 и 0.9078) в
+    # разных циклах, позиции-то ещё нет, и «позиция уже есть» не сработало —
+    # лимитки удваивали экспозицию по символу.
+    if sym in _open_entry_symbols():
+        log_event(f'⏭️ auto_entry: {sym} — уже висит лимитка на вход, пропускаю')
+        return False
+    return True
+
+
+def _volatility_gate(sym: str) -> bool:
+    """Volatility filter: False на high-vol символе (fail-open при ошибке)."""
+    from .volatility_filter import is_high_volatility
+    blocked, _ratio, reason = is_high_volatility(sym)
+    if blocked:
+        log_event(f'🚫 VOL-FILTER {sym}: {reason}')
+        return False
+    return True
+
+
+def _duplicate_position_gate(sym: str) -> bool:
+    """Повторная проверка позиции перед ордером: False — позиция уже есть."""
+    recheck = bybit('GET', f'/v5/position/list?category=linear&settleCoin=USDT&symbol={sym}')
+    if recheck and recheck.get('retCode') == 0:
+        for rp in recheck['result'].get('list', []):
+            if float(rp.get('size', 0)) > 0:
+                log_event(f'⏭️ Дубль {sym}: позиция уже есть — пропускаем')
+                return False
+    return True
+
+
+def _funds_gate(sym: str, margin: float) -> bool:
+    """Проверка свободных средств перед ордером: False — мало денег (кулдаун)."""
+    try:
+        w = account_wallet()
+        available_usdt = w['available'] if w else 0.0
+        required = margin * 1.05  # +5% запас на комиссию
+        if available_usdt < required:
+            _cd_h = Config().strategy.long.get('cooldown_after_sl', 14400) / 3600
+            log_event(f'💰 LOW FUNDS {sym}: need ${required:.1f}, have ${available_usdt:.1f} — кулдаун {_cd_h:.0f}ч')
+            record_sl_hit(sym)  # кулдаун через cooldown.json
+            return False
+    except Exception as e:
+        log_event(f'⚠️ balance check failed for {sym}: {e}')  # API может отвалиться — лучше войти без проверки чем пропустить сигнал
+    return True
+
+
+def _score_candidates(candidates: list, min_score: float,
+                      optuna_min_scores: dict, regime_name: str) -> list:
+    """Скоринг кандидатов скана: [(sym, ticker_line)] → scored."""
+    scored = []
+    for sym, ticker_line in candidates:
+        bb = _get_bb_ws(sym, 'D')
+        if not bb:
+            continue
+        result = full_score_coin(sym, bb, ticker_line)
+        # v4: Per-symbol min_score: canary → symbol_profile → session → optuna → global
+        sym_min_score = optuna_min_scores.get(sym, min_score)
+        try:
+            from bybit_ws.journal.self_learn import (
+                get_canary_param,
+                get_session_modifier,
+                get_symbol_params,
+                pick_bandit_params,
+            )
+            sym_min_score = get_canary_param('min_score', sym_min_score, symbol=sym, side='buy')
+            # Bandit: Thompson-сэмпл руки на этот скан. Выбранную руку запоминаем —
+            # при входе она уйдёт в record_arm_assignment, иначе кредит уедет не туда.
+            _bp, _arm_idx = pick_bandit_params(regime_name)
+            if _bp and 'min_score' in _bp:
+                sym_min_score = _bp['min_score']
+                _SCAN_ARMS[(sym, 'buy')] = (regime_name, _arm_idx)
+            # Per-symbol profile override (специфичнее bandit)
+            sym_min_score = get_symbol_params(sym, 'min_score', sym_min_score)
+            # Session modifier
+            sym_min_score = int(sym_min_score * get_session_modifier('min_score'))
+        except Exception as e:
+            log_event(f'⚠️ auto_entry: per-symbol min_score (bandit/profile/session): {type(e).__name__}: {e}')
+        if result and result['score'] >= sym_min_score:
+            scored.append(result)
+    return scored
+
+
+def _record_ab_entry(sym: str, s: dict, price: float, qty) -> None:
+    """Фаза 5.3: A/B-тест стратегий — запись paper-входа (телеметрия)."""
+    try:
+        from .ab_test import (
+            _generate_signal_id,
+            assign_variant,
+            is_ab_enabled,
+            record_paper_entry,
+        )
+        if is_ab_enabled():
+            # id и группа — из full_score_coin: assign_variant() кидал
+            # случайный вариант, не тот, что применил ML-гейт
+            signal_id = s.get('signal_id') or _generate_signal_id(sym, 'Buy')
+            variant = s.get('ab_group') or assign_variant(sym, 'Buy', s['score'])
+            record_paper_entry(signal_id, variant, sym, 'Buy', 'long',
+                              price, qty, s['score'])
+            log_event(f'🧪 A/B: {sym} → вариант {variant} (score={s["score"]})')
+    except Exception as e:
+        log_event(f'⚠️ ab_test {sym}: {e}')
+
+
 def _ticker_lines_for(universe: list) -> dict:
     """Строки тикера по всем символам универсума: CLI, затем REST-добор.
 
@@ -1303,36 +1595,7 @@ def auto_entry_scan(positions):
             candidates.append((sym, line))
 
     _t0 = time.time()
-    scored = []
-    for sym, ticker_line in candidates:
-        bb = _get_bb_ws(sym, 'D')
-        if not bb:
-            continue
-        result = full_score_coin(sym, bb, ticker_line)
-        # v4: Per-symbol min_score: canary → symbol_profile → session → optuna → global
-        sym_min_score = _optuna_min_scores.get(sym, min_score)
-        try:
-            from bybit_ws.journal.self_learn import (
-                get_canary_param,
-                get_session_modifier,
-                get_symbol_params,
-                pick_bandit_params,
-            )
-            sym_min_score = get_canary_param('min_score', sym_min_score, symbol=sym, side='buy')
-            # Bandit: Thompson-сэмпл руки на этот скан. Выбранную руку запоминаем —
-            # при входе она уйдёт в record_arm_assignment, иначе кредит уедет не туда.
-            _bp, _arm_idx = pick_bandit_params(regime_name)
-            if _bp and 'min_score' in _bp:
-                sym_min_score = _bp['min_score']
-                _SCAN_ARMS[(sym, 'buy')] = (regime_name, _arm_idx)
-            # Per-symbol profile override (специфичнее bandit)
-            sym_min_score = get_symbol_params(sym, 'min_score', sym_min_score)
-            # Session modifier
-            sym_min_score = int(sym_min_score * get_session_modifier('min_score'))
-        except Exception as e:
-            log_event(f'⚠️ auto_entry: per-symbol min_score (bandit/profile/session): {type(e).__name__}: {e}')
-        if result and result['score'] >= sym_min_score:
-            scored.append(result)
+    scored = _score_candidates(candidates, min_score, _optuna_min_scores, regime_name)
 
     # ── Фаза 4.3.1: Multi-TF конфлюенс-фильтр ──
     _t1 = time.time()
@@ -1359,44 +1622,25 @@ def auto_entry_scan(positions):
                 continue
 
             # ── v4: Streak check — блокируем вход при серии лосей ──
-            try:
-                from bybit_ws.journal.self_learn import get_streak_status
-                streak = get_streak_status()
-                if streak.get("blocked"):
-                    log_event(f'🛑 STREAK BLOCK: {streak["consecutive_losses"]} losses — входы заблокированы на {streak["remaining_hours"]:.1f}ч')
-                    continue
-            except Exception as e:
-                log_event(f'⚠️ auto_entry: streak block check: {type(e).__name__}: {e}')
+            if not _streak_gate():
+                continue
 
-            cooldown = _load_cooldown()
-            cfg = Config()
-            cooldown_sl = cfg.strategy.long.get('cooldown_after_sl', 14400)
-            if sym in cooldown:
-                elapsed = time.time() - cooldown[sym]
-                if elapsed < cooldown_sl:
-                    continue
+            if not _cooldown_gate(sym):
+                continue
 
             # Перманентный blacklist: символы, в которые НЕ входить вообще
-            from .symbol_blacklist import is_blacklisted as _is_blacklisted
-            if _is_blacklisted(sym):
-                log_event(f'🚫 auto_entry: {sym} в blacklist — пропускаю')
+            if not _blacklist_gate(sym):
                 continue
 
             # Уже висит лимитка на вход по этому символу — вторую не ставим.
-            # Прецедент 12.11: XRPUSDT получил два ордера (0.9069 и 0.9078) в
-            # разных циклах, позиции-то ещё нет, и «позиция уже есть» не сработало —
-            # лимитки удваивали экспозицию по символу.
-            if sym in _open_entry_symbols():
-                log_event(f'⏭️ auto_entry: {sym} — уже висит лимитка на вход, пропускаю')
+            if not _open_limit_gate(sym):
                 continue
 
             # Маржа от score с учётом агрессии режима (Фаза 5.4)
             # Volatility filter: block high-vol symbols, scale margin (fail-open)
-            from .volatility_filter import is_high_volatility, volatility_scale
-            blocked, _ratio, reason = is_high_volatility(sym)
-            if blocked:
-                log_event(f'🚫 VOL-FILTER {sym}: {reason}')
+            if not _volatility_gate(sym):
                 continue
+            from .volatility_filter import volatility_scale
             normalized_score = min(10, s['score'] / 5)  # 25→5, 50→10
             margin = margin_for_strategy('long', score=normalized_score, symbol=sym) * aggression * volatility_scale(sym)
             if margin <= 0:
@@ -1511,135 +1755,34 @@ def auto_entry_scan(positions):
             idx = _resolve_long_idx(pos_data, sym)
 
             # ── Фаза 5.6: Ансамбль RF+LSTM+RL — стоит ли входить? ──
-            ensemble_decision = None
-            if ML_ENABLED:
-                try:
-                    from .ensemble import ensemble_should_enter as _ensemble_check
-                    market_state = {
-                        'regime': regime_name, 'regime_conf': regime_conf,
-                        'mtf_confluence': s.get('mtf', {}).get('confluence', 2) if 'mtf' in s else 2,
-                        'days_since_entry': 0, 'daily_return': 0.0,
-                    }
-                    signal_data = {
-                        'score': s.get('score', 25), 'bb_pos': s.get('bb_pos', 50),
-                        'bb_width': s.get('bb_width', 10), 'price': s.get('cur', 0),
-                        'lower_bb': bb2.get('lower', 0), 'upper_bb': bb2.get('upper', 0),
-                        'middle_bb': bb2.get('middle', 0),
-                        'entry': s.get('cur', 0), 'timeframe': 'D', 'mode': 'long',
-                        'funding': s.get('funding', 0.0),
-                    }
-                    ens_enter, ens_conf, ens_details = _ensemble_check(signal_data, market_state)
-                    if not ens_enter:
-                        ws = ens_details['weighted_score']
-                        th = ens_details['threshold']
-                        log_event(f'🤖 Ensemble skip {sym}: score={ws:.2f}<{th}')
-                        continue
-                    ensemble_decision = f'Ensemble({ens_conf:.0%})'
-                except Exception as e:
-                    log_event(f'⚠️ Ensemble error for {sym} — fallback to heuristic: {e}')
+            ensemble_decision, _ens_skip = _ensemble_gate(sym, s, bb2, regime_name, regime_conf)
+            if _ens_skip:
+                continue
 
             # ── Повторная проверка: позиция могла появиться между снапшотом и ордером ──
-            skip_symbol = False
-            recheck = bybit('GET', f'/v5/position/list?category=linear&settleCoin=USDT&symbol={sym}')
-            if recheck and recheck.get('retCode') == 0:
-                for rp in recheck['result'].get('list', []):
-                    if float(rp.get('size', 0)) > 0:
-                        log_event(f'⏭️ Дубль {sym}: позиция уже есть — пропускаем')
-                        skip_symbol = True
-                        break
-            if skip_symbol:
+            if not _duplicate_position_gate(sym):
                 continue
 
             # ── Проверка свободных средств перед отправкой ордера ──
-            try:
-                w = account_wallet()
-                available_usdt = w['available'] if w else 0.0
-                required = margin * 1.05  # +5% запас на комиссию
-                if available_usdt < required:
-                    _cd_h = Config().strategy.long.get('cooldown_after_sl', 14400) / 3600
-                    log_event(f'💰 LOW FUNDS {sym}: need ${required:.1f}, have ${available_usdt:.1f} — кулдаун {_cd_h:.0f}ч')
-                    record_sl_hit(sym)  # кулдаун через cooldown.json
-                    continue
-            except Exception as e:
-                log_event(f'⚠️ balance check failed for {sym}: {e}')  # API может отвалиться — лучше войти без проверки чем пропустить сигнал
+            if not _funds_gate(sym, margin):
+                continue
 
             # ── Orderbook imbalance filter (27.06) ──
-            try:
-                from .orderbook_filter import (
-                    get_orderbook_imbalance,
-                    should_enter_by_imbalance,
-                )
-                ob_ok, ob_reason = should_enter_by_imbalance(sym, 'Buy', regime_name)
-                if not ob_ok:
-                    log_event(f'📊 OB BLOCK {sym}: {ob_reason}')
-                    # Контрфакт: фильтр требует перевеса покупателей, а на падающем
-                    # рынке стакан 0.48-0.50 режет ВСЕ лонги. Без этих записей не
-                    # ответить, спасает фильтр или душит — данные копятся в
-                    # counterfactual_entries, порог не трогаем до цифр.
-                    try:
-                        from .state_db import db as _sdb
-                        _sdb.log_counterfactual(sym, 'Buy', s['score'], s['bb_pos'],
-                                                s['cur'], get_orderbook_imbalance(sym),
-                                                f'ob:{ob_reason}')
-                    except Exception as e:
-                        log_event(f'⚠️ auto_entry: counterfactual entry log: {type(e).__name__}: {e}')
-                    continue
-            except Exception as e:
-                log_event(f'⚠️ auto_entry: orderbook imbalance filter: {type(e).__name__}: {e}')
+            if not _ob_gate(sym, s, regime_name):
+                continue
 
             # ── Volume confirmation filter (28.06) ──
-            try:
-                from .volume_filter import volume_ok
-                vol_ok, vol_reason = volume_ok(sym)
-                if not vol_ok:
-                    log_event(f'📊 VOL BLOCK {sym}: {vol_reason}')
-                    continue
-            except Exception as e:
-                log_event(f'⚠️ auto_entry: volume filter: {type(e).__name__}: {e}')
+            if not _volume_gate(sym):
+                continue
 
             # ── Фаза 6.8: Cross-model entry judge (Nemotron) ──
-            try:
-                from .entry_judge import should_enter as judge_should_enter
-                # Ориентир SL для судьи: auto_sl ставит LONG-SL от mark*0.95, а не
-                # от BB lower. Лимитка стоит на 10-12% ниже BB lower (дисконт входа),
-                # поэтому прежний _est_sl = lower*0.95 оказывался ВЫШЕ цены входа —
-                # судья справедливо блокировал 100% лонгов «SL не с той стороны».
-                _est_sl = round(price * 0.95, 8)
-                can_enter, judge_reason = judge_should_enter(
-                    symbol=sym, side='Buy', score=s['score'],
-                    bb_pos=s['bb_pos'], entry_price=price,
-                    cur_price=s.get('cur', price),
-                    sl_price=_est_sl,
-                    funding_rate=s.get('funding', 0.0),
-                    bb_lower=bb2.get('lower', 0), bb_upper=bb2.get('upper', 0),
-                    mtf_confluence=s.get('mtf', {}).get('confluence', 0) if 'mtf' in s else 0,
-                    regime=regime_name,
-                )
-                if not can_enter:
-                    log_event(f'🧑‍⚖️ ENTRY JUDGE BLOCK {sym}: {judge_reason}')
-                    continue
-            except Exception as e:
-                log_event(f'⚠️ entry_judge {sym}: {e}')
-                continue  # fail-closed: при ошибке судьи — не входим
+            if not _judge_gate(sym, s, price, bb2, regime_name):
+                continue
 
             # ── Correlation-adjusted sizing (27.06) ──
-            corr_sizer = 1.0
-            if positions:
-                try:
-                    from .correlation import max_corr_with_open
-                    max_c, corr_sym = max_corr_with_open(sym, positions)
-                    if max_c > 0.85:
-                        log_event(f'🔗 CORR BLOCK {sym}: r={max_c:+.2f} с {corr_sym} > 0.85 (концентрация)')
-                        continue
-                    elif max_c > 0.70:
-                        corr_sizer = 0.5
-                        log_event(f'🔗 CORR {sym}: r={max_c:+.2f} с {corr_sym} → size ×0.5')
-                    elif max_c < -0.70:
-                        log_event(f'🔗 HEDGE {sym}: r={max_c:+.2f} с {corr_sym} (отрицательная — диверсификация)')
-                except Exception as e:
-                    # fail-closed: без корреляционной проверки не входим
-                    log_event(f'⚠️ CORR CHECK FAILED {sym}: {e} — вход заблокирован')
-                    continue
+            corr_sizer = _corr_gate(sym, positions)
+            if corr_sizer < 0:
+                continue
             # применяем решение корреляционного сайзинга (см. _apply_corr_sizing)
             margin, qty = _apply_corr_sizing(margin, qty, corr_sizer, price, _strategy_leverage('Buy'), sym)
             if qty is None:
@@ -1660,28 +1803,11 @@ def auto_entry_scan(positions):
                 continue
 
             # ── Anti-chasing: блок LONG, если монета уже разогналась >CHASE_PCT% ──
-            try:
-                from bybit_ws.chase_guard import is_chasing
-                _k = bybit('GET', f'/v5/market/kline?category=linear&symbol={sym}&interval=D&limit={CHASE_LOOKBACK + 3}')
-                if _k and _k.get('retCode') == 0:
-                    _closes = [float(c[4]) for c in reversed(_k['result'].get('list', []))]
-                    if is_chasing(_closes, CHASE_PCT, CHASE_LOOKBACK):
-                        log_event(f'⛔ CHASE BLOCK {sym}: рост >{CHASE_PCT}% за {CHASE_LOOKBACK} свечей')
-                        continue
-            except Exception as e:
-                log_event(f'⚠️ chase guard failed for {sym}: {e} — вход заблокирован')
+            if not _chase_gate(sym):
                 continue
 
             # ── Anti-overtrading: дневной лимит LONG-входов ──
-            try:
-                from bybit_ws.trade_limits import allow_by_daily_count
-                _today = _count_today_entries()
-                _ok, _reason = allow_by_daily_count(_today, MAX_DAILY_TRADES)
-                if not _ok:
-                    log_event(f'⛔ DAILY LIMIT {sym}: {_reason} ({_today}/{MAX_DAILY_TRADES})')
-                    continue
-            except Exception as e:
-                log_event(f'⚠️ daily-limit check failed for {sym}: {e} — вход заблокирован')
+            if not _daily_limit_gate(sym):
                 continue
 
             # ── Плечо стратегии на биржу ДО ордера (этап 2 аудита) ──
@@ -1834,23 +1960,7 @@ def auto_entry_scan(positions):
                 except Exception as e:
                     log_event(f'⚠️ auto_entry: bandit arm assignment: {type(e).__name__}: {e}')
                 # -- Фаза 5.3: A/B-тест стратегий (успешный вход) --
-                try:
-                    from .ab_test import (
-                        _generate_signal_id,
-                        assign_variant,
-                        is_ab_enabled,
-                        record_paper_entry,
-                    )
-                    if is_ab_enabled():
-                        # id и группа — из full_score_coin: assign_variant() кидал
-                        # случайный вариант, не тот, что применил ML-гейт
-                        signal_id = s.get('signal_id') or _generate_signal_id(sym, 'Buy')
-                        variant = s.get('ab_group') or assign_variant(sym, 'Buy', s['score'])
-                        record_paper_entry(signal_id, variant, sym, 'Buy', 'long',
-                                          price, qty, s['score'])
-                        log_event(f'🧪 A/B: {sym} → вариант {variant} (score={s["score"]})')
-                except Exception as e:
-                    log_event(f'⚠️ ab_test {sym}: {e}')
+                _record_ab_entry(sym, s, price, qty)
             elif result is None:
                 # API не ответил — проверяем, не ушёл ли ордер на биржу
                 orders_check = bybit('GET', f'/v5/order/realtime?category=linear&symbol={sym}&limit=1')
@@ -1862,23 +1972,7 @@ def auto_entry_scan(positions):
                             f'⚠️ LONG {sym}: ордер ушёл без подтверждения (таймаут API) — проверь!'
                         )
                 # -- Фаза 5.3: A/B-тест стратегий --
-                try:
-                    from .ab_test import (
-                        _generate_signal_id,
-                        assign_variant,
-                        is_ab_enabled,
-                        record_paper_entry,
-                    )
-                    if is_ab_enabled():
-                        # id и группа — из full_score_coin: assign_variant() кидал
-                        # случайный вариант, не тот, что применил ML-гейт
-                        signal_id = s.get('signal_id') or _generate_signal_id(sym, 'Buy')
-                        variant = s.get('ab_group') or assign_variant(sym, 'Buy', s['score'])
-                        record_paper_entry(signal_id, variant, sym, 'Buy', 'long',
-                                          price, qty, s['score'])
-                        log_event(f'🧪 A/B: {sym} → вариант {variant} (score={s["score"]})')
-                except Exception as e:
-                    log_event(f'⚠️ ab_test {sym}: {e}')
+                _record_ab_entry(sym, s, price, qty)
         except Exception as e:
             log_event(f'⚠️ auto_entry {sym}: {e}')
             continue
