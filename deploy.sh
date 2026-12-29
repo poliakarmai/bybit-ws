@@ -16,6 +16,14 @@ if ! git diff --quiet 2>/dev/null; then
     [ "${1:-}" = "--force" ] || exit 1
 fi
 
+# untracked/modified-код в проде: deploy идёт из WorkingDirectory, поэтому
+# untracked-файлы тоже попадают в сервис. `git diff --quiet` их не видит.
+if [ -n "$(git status --porcelain --untracked-files=normal | grep -v '^!!')" ]; then
+    echo "⚠️  Untracked/modified файлы в рабочем дереве — deploy из WorkingDirectory:"
+    git status --short | head -20
+    [ "${1:-}" = "--force" ] || { echo "❌ commit/stash или --force"; exit 1; }
+fi
+
 # ── 2. Логическая целостность ──
 echo "🧠 Logic integrity tests..."
 python3 test_logic_integrity.py || {

@@ -1,0 +1,57 @@
+# generated from /usr/bin/python3 -m pip freeze (Python 3.12.3), 2026-12-29
+# bybit-ws — пины верхних зависимостей requirements.txt и их транзитивного
+# закрытия (глубина ≤ 3, только установленное в этом интерпретаторе).
+# Руками не править — регенерация: /usr/bin/python3 scripts/gen_lock.py
+aiohappyeyeballs==2.6.2
+aiohttp==3.14.3
+aiosignal==1.4.0
+annotated-types==0.7.0
+anyio==4.14.1
+attrs==26.1.0
+certifi==2026.5.20
+charset-normalizer==3.4.9
+click==8.4.2
+colorama==0.4.6
+contourpy==1.3.3
+cycler==0.12.1
+exceptiongroup==1.3.1
+filelock==3.29.1
+fonttools==4.63.0
+frozenlist==1.8.0
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.28.1
+httpx-sse==0.4.3
+idna==3.18
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+kiwisolver==1.5.0
+matplotlib==3.10.9
+mcp==1.29.0
+mplfinance==0.12.10b0
+multidict==6.7.1
+numpy==2.4.6
+packaging==26.0
+pandas==3.0.3
+pillow==12.3.0
+propcache==0.5.2
+pydantic==2.13.4
+pydantic-core==2.46.4
+pydantic-settings==2.15.0
+pyjwt==2.13.0
+pyparsing==3.1.1
+python-dateutil==2.9.0.post0
+python-dotenv==1.2.2
+python-multipart==0.0.32
+pyyaml==6.0.3
+referencing==0.37.0
+requests==2.33.0
+rpds-py==2026.6.3
+six==1.17.0
+sse-starlette==3.4.8
+starlette==1.3.1
+typing-extensions==4.16.0
+typing-inspection==0.4.2
+urllib3==2.7.0
+uvicorn==0.51.0
+yarl==1.24.2
