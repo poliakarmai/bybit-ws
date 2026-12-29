@@ -22,7 +22,7 @@
 - Защищает депозит: Circuit Breaker, BlackSwan, Anti-ludomania, корреляционный блок
 - Самообучается: LSTM-классификатор рынка, Thompson Sampling, Dynamic Bandit, Drift Detector, Ensemble (20+ механик)
 
-Работает **24/7 на VPS за $5/мес**. pytest-набор + 52 smoke-проверки, атомарный деплой.
+Работает **24/7 на VPS за $5/мес**. pytest-набор + 52 smoke-проверки, атомарный деплой релизами (переключение симлинка + откат).
 
 ---
 
@@ -81,7 +81,7 @@ python3 -m bybit_ws.paper_trade SOLUSDT --days 30
 python3 test_smoke.py            # 52 проверки → PASS
 python3 -m pytest -q             # весь набор (должно быть зелёным)
 python3 -m pytest tests/ -q      # только tests/
-bash deploy.sh                 # атомарный деплой с canary-проверкой
+bash deploy.sh                 # деплой: publish релиза → рестарт → canary → Check 9 (откат: scripts/releases.sh rollback)
 ```
 
 Готово. Движок работает. Позиции открываются автоматически при сигналах.
@@ -131,10 +131,10 @@ pip install "git+https://github.com/poliakarmai/bybit-ws.git"
 ### 🤖 Авто-трейдинг
 - **Bollinger Grid** LONG/SHORT на дневном таймфрейме
 - **9-метричный скоринг**: BB%, объём, падающие дни, фондинг, волатильность, качество + ML Gate
-- **LSTM-классификатор** рынка (5 классов) — **не в строю**: `val_accuracy 0.653`, режим залипает (два значения за 22 дня), требует переобучения
+- **LSTM-классификатор** рынка (5 классов) — **не в строю**: `val_accuracy 0.653`, режим залипает (два значения за 22 дня), требует переобучения; честный замер acc 0.43 против majority 0.27 (`AGENTS.md`)
 - **Авто-входы** с MTF-подтверждением, orderbook-анализом и Entry Judge (DeepSeek, fail-closed, fail-open только при длительном отказе LLM)
 - **Auto-TP**: ATR-adaptive, 3 ноги `[0.40, 0.35, 0.25]` (% размера), множители ATR по режиму. BB 20% Middle / 80% Upper — fallback, когда ATR недоступен
-- **Unified SL**: 5 механизмов → один приоритетный (tight > simple > hard > BE > default)
+- **Unified SL**: 6 механизмов → один приоритетный (tight > simple > hard > BE > auto > default)
 
 ### 🛡️ Защита депозита
 - **Circuit Breaker** при 80% дневного лимита
@@ -165,7 +165,7 @@ pip install "git+https://github.com/poliakarmai/bybit-ws.git"
 - **Micro-updates**: обучение после каждой сделки с outlier-защитой (>3σ)
 - **Canary mode**: Bayesian A/B тест, адаптивный 5-20%, авто-rollback. ⚠️ В проде выключен (`CANARY_ENABLED=False`) — код жив, но к live-входам не применяется.
 - **Entry Judge**: одна модель (DeepSeek, fail-closed); Qwen убран 17.10, Nemotron в коде вызова нет
-- **LSTM Market Regime**: 5 классов, авто-адаптация LONG/SHORT (82.3% — заявлено, не перезамерялось)
+- **LSTM Market Regime**: 5 классов, авто-адаптация LONG/SHORT — **не в строю**: честный замер acc 0.43 (majority 0.27), режим залипает; см. `AGENTS.md` § LSTM Market Regime
 - **LSTM World Model**: multi-task OHLCV prediction для скоринга входов
 
 ---
@@ -186,7 +186,7 @@ pip install "git+https://github.com/poliakarmai/bybit-ws.git"
 ```
 ┌───────────── MAIN LOOP (async, 30s) ─────────────┐
 │  Каждый цикл:                                      │
-│  • unified_sl.py     — Unified SL (5 механизмов)   │
+│  • unified_sl.py     — Unified SL (6 механизмов)   │
 │  • time_exit.py       — Time exit (каждый цикл, макс 24ч)│
 │  • auto_tp.py        — ATR-based TP                │
 │  • risk_manager.py   — Circuit Breaker + BlackSwan │
@@ -250,7 +250,7 @@ pip install "git+https://github.com/poliakarmai/bybit-ws.git"
 - API-ключи через `env` (chmod 600) — никогда в коде
 - RPC write-эндпоинты требуют Bearer-токен
 - IP-whitelist на уровне Bybit
-- Атомарный деплой: 3 pre-deploy шага (чистота репо → logic → smoke) + 8 canary-проверок
+- Атомарный деплой релиза: чистота репо → logic → smoke → `scripts/releases.sh publish` (git archive + переключение симлинка) → рестарт → 8 canary-проверок + Check 9 (cwd процесса == current); откат — `scripts/releases.sh rollback`
 - Kill Switch: мгновенное закрытие всех позиций
 
 [Подробнее →](docs/SECURITY.md)

@@ -22,7 +22,7 @@ An autonomous trading engine that:
 - Protects the deposit: Circuit Breaker, BlackSwan, Anti-ludomania, correlation block
 - Self-learns: LSTM market classifier, Thompson Sampling, Dynamic Bandit, Drift Detector, Ensemble (20+ mechanics)
 
-Runs **24/7 on a $5/mo VPS**. pytest suite + 52 smoke checks, atomic deploy.
+Runs **24/7 on a $5/mo VPS**. pytest suite + 52 smoke checks, atomic release-based deploy (symlink switch + rollback).
 
 ---
 
@@ -80,7 +80,7 @@ python3 -m bybit_ws.paper_trade SOLUSDT --days 30
 python3 test_smoke.py            # 52 checks → PASS
 python3 -m pytest -q             # full suite (should be green)
 python3 -m pytest tests/ -q      # tests/ only
-bash deploy.sh                 # atomic deploy with canary check
+bash deploy.sh                 # deploy: publish release → restart → canary → Check 9 (rollback: scripts/releases.sh rollback)
 ```
 
 Done. The engine is running. Positions open automatically on signals.
@@ -92,10 +92,10 @@ Done. The engine is running. Positions open automatically on signals.
 ### 🤖 Auto-trading
 - **Bollinger Grid** LONG/SHORT on the daily timeframe
 - **9-metric scoring**: BB%, volume, falling days, funding, volatility, quality + ML Gate
-- **LSTM market classifier** (5 classes; 82.3% — claimed 01.08, not re-measured)
+- **LSTM market classifier** (5 classes) — **not in service**: `val_accuracy 0.653`, regime sticks (two values in 22 days), needs retraining; honest measurement acc 0.43 vs majority 0.27 (`AGENTS.md`)
 - **Auto-entries** with MTF confirmation, orderbook analysis and Entry Judge (DeepSeek, fail-closed, fail-open only on prolonged LLM failure)
 - **Auto-TP**: ATR-adaptive, 3 legs `[0.40, 0.35, 0.25]` (% of size), ATR multipliers per regime. BB 20% Middle / 80% Upper — fallback when ATR is unavailable
-- **Unified SL**: 5 mechanisms → one takes priority (tight > simple > hard > BE > default)
+- **Unified SL**: 6 mechanisms → one takes priority (tight > simple > hard > BE > auto > default)
 
 ### 🛡️ Deposit protection
 - **Circuit Breaker** at 80% of the daily limit
@@ -126,7 +126,7 @@ Done. The engine is running. Positions open automatically on signals.
 - **Micro-updates**: learn after every trade with outlier protection (>3σ)
 - **Canary mode**: Bayesian A/B test, adaptive 5-20%, auto-rollback. ⚠️ Disabled in production (`CANARY_ENABLED=False`) — code is live but not applied to live entries.
 - **Entry Judge**: one model (DeepSeek, fail-closed); Qwen removed 17.10, no Nemotron in the call path
-- **LSTM Market Regime**: 5 classes, auto-adapts LONG/SHORT (82.3% — claimed, not re-measured)
+- **LSTM Market Regime**: 5 classes, auto-adapts LONG/SHORT — **not in service**: honest measurement acc 0.43 (majority 0.27), regime sticks; see `AGENTS.md` § LSTM Market Regime
 - **LSTM World Model**: multi-task OHLCV prediction for entry scoring
 
 ---
@@ -147,7 +147,7 @@ Done. The engine is running. Positions open automatically on signals.
 ```
 ┌───────────── MAIN LOOP (async, 30s) ─────────────┐
 │  Every cycle:                                    │
-│  • unified_sl.py   — Unified SL (5 mechanisms)   │
+│  • unified_sl.py   — Unified SL (6 mechanisms)   │
 │  • time_exit.py    — Time exit (every cycle, max 24h)│
 │  • auto_tp.py      — ATR-based TP                │
 │  • risk_manager.py — Circuit Breaker + BlackSwan │
@@ -211,7 +211,7 @@ Done. The engine is running. Positions open automatically on signals.
 - API keys via `env` (chmod 600) — never in code
 - RPC write endpoints require a Bearer token
 - IP whitelist at the Bybit level
-- Atomic deploy: 3 pre-deploy steps (repo cleanliness → logic → smoke) + 8 canary checks
+- Atomic release deploy: repo cleanliness → logic → smoke → `scripts/releases.sh publish` (git archive + symlink swap) → restart → 8 canary checks + Check 9 (process cwd == current); rollback — `scripts/releases.sh rollback`
 - Kill Switch: instant close of all positions
 
 [Details →](docs/SECURITY.md)

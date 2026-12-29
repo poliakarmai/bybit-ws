@@ -13,7 +13,11 @@
   релиз, переключает `current`, делает `systemctl --user restart bybit-ws` и canary
   (health.txt mtime ≥ START_TS, 8 проверок × 5с, MAX_HEALTH_AGE=60); при провале возвращает
   `current` назад и выходит с 1. `BYBIT_NO_RESTART=1` — сухой прогон без systemctl.
-- Диагностика: `bash scripts/releases.sh doctor` — current, число релизов, возраст health.txt.
+- Диагностика: `bash scripts/releases.sh doctor` — current, число релизов, возраст health.txt,
+  `pid_cwd` (cwd живого процесса) и `current_matches_process` (процесс реально на current).
+- Retention: держатся `BYBIT_RELEASE_RETENTION` (дефолт 5) самых свежих релизов; `current` не удаляется.
+  Publish на уже текущий `<sha>` — no-op (каталог не пересобирается, `current` не дёргается).
+- Переменные для тестов/сухого прогона: `BYBIT_REPO`, `BYBIT_RELEASES_DIR`, `BYBIT_HEALTH_FILE`, `BYBIT_NO_RESTART=1`.
 - Состояние в релиз НЕ входит: `~/.local/share/bybit-ws` (БД, логи, health) и
   `~/.config/bybit-ws` (config.yaml, env) живут отдельно и симлинками не переключаются.
 - Установка юнита на релизный путь: `deploy/bybit-ws.service.release` →
