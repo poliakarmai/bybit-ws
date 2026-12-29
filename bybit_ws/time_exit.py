@@ -7,6 +7,9 @@ Time-Based Exit — закрытие позиций застрявших без 
 """
 import time
 
+from .alerts import log_event
+from .api import place_order
+
 # Конфиг
 TIME_EXIT_HOURS = 6  # максимум часов в позиции без движения
 TIME_EXIT_MAX_HOURS = 24  # v10: был 48, снижен — STGUSDT висела 730ч
@@ -115,6 +118,21 @@ def check_time_exit(positions: dict, open_orders: dict | None = None) -> list:
     return exits
 
 
+def _mark_time_exit(sym: str, entry_side: str) -> None:
+    """Пометить позицию как закрытую time-exit — ДО отправки ордера.
+
+    closed-pnl приходит с задержкой и с мусорным hold (createdTime ≈ updatedTime),
+    по цене выход не отличить от 'NO_MATCH' — тег читает _import_bybit_trades.
+    Ошибка записи тега не должна мешать закрытию позиции.
+    """
+    try:
+        from .state_db import db as _db
+        _db.set_kv(f'exit_tag:{sym}:{entry_side}',
+                   {'reason': 'Time', 'ts': int(time.time())})
+    except Exception as e:
+        log_event(f'⚠️ time_exit: exit_tag {sym}:{entry_side} не записан: {type(e).__name__}: {e}')
+
+
 def apply_time_exits(exits: list) -> dict:
     """Закрыть позиции по рынку.
 
@@ -124,14 +142,12 @@ def apply_time_exits(exits: list) -> dict:
     if not exits:
         return {'closed': 0, 'failed': 0}
 
-    from .alerts import log_event
-    from .api import place_order
-
     result = {'closed': 0, 'failed': 0}
 
     for sym, reason, size, idx, side in exits:
         close_side = 'Sell' if side == 'Buy' else 'Buy'
         log_event(f'⏰ {reason}')
+        _mark_time_exit(sym, side)
 
         try:
             order = place_order(
