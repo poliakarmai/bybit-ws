@@ -1237,6 +1237,10 @@ async def async_main_loop():
                     # Загружаем из SQLite (SSOT) — адаптер создаёт парные entry+close сделки
                     result = await run_in_thread(load_from_sqlite)
                     journal = result[0] if isinstance(result, tuple) else result
+                    # adjustments определяются только в ветке с закрытыми сделками, а
+                    # читаются ниже (save_params_version) — без этой строки суточный блок
+                    # падал UnboundLocalError при пустом journal (29.12.2026).
+                    adjustments = None
                     if journal and 'error' not in journal:
                         p = journal.get('profile', {})
                         log_event(f'🧠 Self-learn: {p.get("total_trades",0)} trades, '
