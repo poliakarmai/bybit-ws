@@ -2,22 +2,24 @@
 
 **English** · [Русский](INDEX.md)
 
-> Updated 2026-10-27. Product version — **11.5.0** (`pyproject.toml`, `CHANGELOG.md` §11.5.0).
+> Updated 2026-12-29. Product version — **11.5.0** (`pyproject.toml`, `CHANGELOG.md`).
 > Rule: **if a file contradicts the code, the code is right.** Live numbers: `state.db`, RPC `/metrics`/`/positions`, `verify.sh`.
 
 ## Read (current)
 
 | File | About | Status |
 |------|-------|--------|
-| [../AGENTS.md](../AGENTS.md) | Navigation for AI agents: structure, metrics snapshot, RPC, tests, pitfalls | ✅ verified 25.10 |
-| [../README.md](../README.md) | Product description for humans | ✅ 25.10 |
-| [ARCHITECTURE.md](ARCHITECTURE.en.md) · [RU](ARCHITECTURE.md) | How it works: loop, modules, data flow, flags | ✅ 01.11, verified against code |
+| [../AGENTS.md](../AGENTS.md) | Navigation for AI agents: structure, metrics snapshot, RPC, tests, pitfalls | ✅ verified 29.12 |
+| [../README.md](../README.md) | Product description for humans | ✅ 29.12 |
+| [ARCHITECTURE.md](ARCHITECTURE.en.md) · [RU](ARCHITECTURE.md) | How it works: loop, modules, data flow, flags, release deploy | ✅ 29.12, verified against code |
 | [API.md](API.en.md) · [RU](API.md) | Actual REST routes from `rpc.py`, auth, WS port | ✅ rewritten 25.10, verified 01.11 (31 GET probed live) |
-| [CAPABILITIES.md](CAPABILITIES.en.md) · [RU](CAPABILITIES.md) | Functionality: entry, SL/TP, JUNK, BlackSwan, flags | ✅ 25.10 |
-| [ROADMAP.md](ROADMAP.en.md) · [RU](ROADMAP.md) | Phase plan and status | ✅ 25.10 |
-| [SECURITY.md](SECURITY.en.md) · [RU](SECURITY.md) | Secrets, threat model, audit | ⚠️ 14.10, review before changing the security perimeter |
-| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | 60+ failure causes | ⚠️ 02.08, some paths outdated — cross-check with AGENTS.md |
+| [CAPABILITIES.md](CAPABILITIES.en.md) · [RU](CAPABILITIES.md) | Functionality: entry, SL/TP, JUNK, BlackSwan, flags | ✅ 29.12 (flags) |
+| [ROADMAP.md](ROADMAP.en.md) · [RU](ROADMAP.md) | Phase plan and status | ✅ 29.12 (1013 tests, quality gates) |
+| [SECURITY.md](SECURITY.en.md) · [RU](SECURITY.md) | Secrets, threat model, audit | ⚠️ 14.10, paths verified 29.12 |
+| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | 60+ failure causes | ⚠️ 02.08, §9 (sync) rewritten for releases 29.12 |
 | [SELF_LEARN.md](SELF_LEARN.en.md) · [RU](SELF_LEARN.md) | Self-learning v10 | ⚠️ 04.08, mechanics unchanged; verify numbers/triggers against AGENTS.md |
+| [strategy-tuning-lane.md](strategy-tuning-lane.md) | How strategy thresholds are changed (before/after 168h, rollback) | ✅ 29.12 (1% entry cap) |
+| [../deploy/README-releases.md](../deploy/README-releases.md) | Releases: `scripts/releases.sh` publish/list/rollback/doctor, retention, Check 9 | ✅ 29.12 |
 | [history.md](history.md) | History of phases 1–8 | 📜 historical |
 | [PRD-one-click.md](PRD-one-click.md) | One-click trading | 📜 spec, not an implementation report |
 | [experiment-tree-design.md](experiment-tree-design.md), [experiment-tree-TZ.md](experiment-tree-TZ.md) | Experiment Tree: design and spec | ✅ matches `bybit_ws/experiments/` |

@@ -2,22 +2,24 @@
 
 **Русский** · [English](INDEX.en.md)
 
-> Обновлено 2026-10-27. Версия продукта — **11.5.0** (`pyproject.toml`, `CHANGELOG.md` §11.5.0).
+> Обновлено 2026-12-29. Версия продукта — **11.5.0** (`pyproject.toml`, `CHANGELOG.md`).
 > Правило: **если файл противоречит коду — прав код.** Живые числа: `state.db`, RPC `/metrics`/`/positions`, `verify.sh`.
 
 ## Читать (актуальное)
 
 | Файл | О чём | Статус |
 |------|-------|--------|
-| [../AGENTS.md](../AGENTS.md) | Навигация для AI-агентов: структура, снимок метрик, RPC, тесты, ловушки | ✅ сверено 25.10 |
-| [../README.md](../README.md) | Продуктовое описание для людей | ✅ 25.10 |
-| [ARCHITECTURE.md](ARCHITECTURE.md) · [EN](ARCHITECTURE.en.md) | Как устроено: цикл, модули, data flow, флаги | ✅ 01.11, сверено с кодом |
+| [../AGENTS.md](../AGENTS.md) | Навигация для AI-агентов: структура, снимок метрик, RPC, тесты, ловушки | ✅ сверено 29.12 |
+| [../README.md](../README.md) | Продуктовое описание для людей | ✅ 29.12 |
+| [ARCHITECTURE.md](ARCHITECTURE.md) · [EN](ARCHITECTURE.en.md) | Как устроено: цикл, модули, data flow, флаги, деплой релизами | ✅ 29.12, сверено с кодом |
 | [API.md](API.md) · [EN](API.en.md) | Реальные REST-маршруты из `rpc.py`, auth, WS-порт | ✅ переписан 25.10, сверен 01.11 (31 GET пробиты живьём) |
-| [CAPABILITIES.md](CAPABILITIES.md) · [EN](CAPABILITIES.en.md) | Функциональность: вход, SL/TP, JUNK, BlackSwan, флаги | ✅ 25.10 |
-| [ROADMAP.md](ROADMAP.md) · [EN](ROADMAP.en.md) | План и статус фаз | ✅ 25.10 |
-| [SECURITY.md](SECURITY.md) · [EN](SECURITY.en.md) | Секреты, модель угроз, аудит | ⚠️ 14.10, проверить перед изменением security-контура |
-| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | 60+ причин поломок | ⚠️ 02.08, часть путей устарела — сверять с AGENTS.md |
+| [CAPABILITIES.md](CAPABILITIES.md) · [EN](CAPABILITIES.en.md) | Функциональность: вход, SL/TP, JUNK, BlackSwan, флаги | ✅ 29.12 (флаги) |
+| [ROADMAP.md](ROADMAP.md) · [EN](ROADMAP.en.md) | План и статус фаз | ✅ 29.12 (тесты 1013, quality gates) |
+| [SECURITY.md](SECURITY.md) · [EN](SECURITY.en.md) | Секреты, модель угроз, аудит | ⚠️ 14.10, пути сверены 29.12 |
+| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | 60+ причин поломок | ⚠️ 02.08, §9 (синхронизация) переписан под релизы 29.12 |
 | [SELF_LEARN.md](SELF_LEARN.md) · [EN](SELF_LEARN.en.md) | Самообучение v10 | ⚠️ 04.08, механики те же, числа/триггеры сверять с AGENTS.md |
+| [strategy-tuning-lane.md](strategy-tuning-lane.md) | Порядок изменения порогов стратегии (before/after 168h, откат) | ✅ 29.12 (порог входа 1 %) |
+| [../deploy/README-releases.md](../deploy/README-releases.md) | Релизы: `scripts/releases.sh` publish/list/rollback/doctor, retention, Check 9 | ✅ 29.12 |
 | [history.md](history.md) | История фаз 1–8 | 📜 историческое |
 | [PRD-one-click.md](PRD-one-click.md) | One-click торговля | 📜 ТЗ, не отчёт о реализации |
 | [experiment-tree-design.md](experiment-tree-design.md), [experiment-tree-TZ.md](experiment-tree-TZ.md) | Experiment Tree: дизайн и ТЗ | ✅ соответствует `bybit_ws/experiments/` |
