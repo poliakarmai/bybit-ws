@@ -771,6 +771,29 @@ def _qty_by_step(sym, qty: float):
     return float(q) if q >= min_d else None
 
 
+def _floor_to_step(raw_qty: float, step):
+    """qty, усечённый до qtyStep, БЕЗ проверки minOrderQty (None при step=None).
+
+    Нужен только для лога: `_qty_by_step` отдаёт None и теряет число, а строке
+    STREAK SIZE нужен сам флор — иначе в логе «пропущен» без масштаба.
+    """
+    if not step:
+        return None
+    step_d = Decimal(str(step))
+    steps = (Decimal(str(raw_qty)) / step_d).to_integral_value(rounding=ROUND_FLOOR)
+    return float(steps * step_d)
+
+
+def _qty_limits_for_message(sym: str, raw_qty: float):
+    """(step, min_qty, floored_qty) для сообщения о пропуске (None вместо падений)."""
+    try:
+        from .auto_tp import _get_qty_limits
+        step, min_qty = _get_qty_limits(sym)
+    except Exception:
+        return None, None, None
+    return step, min_qty, _floor_to_step(raw_qty, step)
+
+
 def apply_entry_leverage(sym, side='Buy'):
     """Единая точка применения плеча перед авто-входом: конфиг → set-leverage.
 
@@ -1127,6 +1150,46 @@ def _sizing_skip_message(sym: str, raw_score: float, normalized_score: float) ->
             f'(score={raw_score:.0f}/55, замок/депозит) — вход пропущен')
 
 
+def _num_str(v) -> str:
+    """Компактная запись числа для лога: 0.001 → '0.001', 1e-05 → '0.00001'.
+
+    `str(1e-05)` в логе нечитаем, а `{:.4f}` превращает 0.0005 в 0.0005 — но
+    ломает шаг 0.00001 в '0.0000'. Decimal сохраняет и то, и другое. None/пусто
+    → 'n/a': вызывающая сторона может не знать лимиты символа.
+    """
+    if v is None:
+        return 'n/a'
+    return format(Decimal(str(v)).normalize(), 'f')
+
+
+def _streak_skip_message(sym: str, qty, min_qty, margin: float, lev,
+                         mult: float, price: float, step) -> str:
+    """Причина пропуска входа в ветке STREAK SIZE — с числами (29.12.2026).
+
+    Лог 29.12: `⚠️ STREAK SIZE BTCUSDT: урезанный размер << minOrderQty — вход
+    пропущен`. По строке нельзя было отличить «резал множитель серии» от
+    «базовый размер не дотягивает до пола» и восстановить маржу/плечо/цену/шаг.
+    Префикс `STREAK SIZE {sym}:` оставлен как был — греп по логу не меняется.
+    """
+    return (f'⚠️ STREAK SIZE {sym}: size ×{_num_str(mult)} → qty={_num_str(qty)} '
+            f'< minOrderQty={_num_str(min_qty)} (margin=${margin:.2f}, '
+            f'leverage={_num_str(lev)}x, price=${price:.4f}, '
+            f'step={_num_str(step)}) — вход пропущен')
+
+
+def _sizing_floor_message(sym: str, margin: float, lev, price: float) -> str:
+    """Пропуск ДО streak: базовый размер (без множителя) ниже minOrderQty.
+
+    Отдельная метка `SIZING FLOOR`, чтобы не валить причину на серию убытков:
+    при mult=1.0 размер всё равно не проходит пол, значит дело не в streak.
+    """
+    notional = margin * float(lev or 0)
+    return (f'⚠️ SIZING FLOOR {sym}: margin=${margin:.2f} × '
+            f'leverage={_num_str(lev)}x = notional ${notional:.2f} при '
+            f'price=${price:.4f} — базовый размер < minOrderQty, вход пропущен '
+            f'(streak не при чём)')
+
+
 def _ticker_lines_for(universe: list) -> dict:
     """Строки тикера по всем символам универсума: CLI, затем REST-добор.
 
@@ -1408,10 +1471,13 @@ def auto_entry_scan(positions):
                           f'предел {_slip * 100:.1f}%/1 ATR)')
             # плечо берём из того же источника, что apply_entry_leverage ниже:
             # литерал 3 расходился с конфигом при смене leverage
-            notional = margin * _strategy_leverage('Buy')
+            lev = _strategy_leverage('Buy')
+            notional = margin * lev
             qty = _qty_by_step(sym, notional / price)
             if qty is None:
-                log_event(f'⚠️ {sym}: ${notional:.2f} меньше minOrderQty — вход пропущен')
+                # Базовый размер (без множителя серии) не дотягивает до пола:
+                # отдельная метка, чтобы пропуск не валился на streak.
+                log_event(_sizing_floor_message(sym, margin, lev, price))
                 continue
             # ── v4: Streak size multiplier — половинный размер при 3+ лосях ──
             skipped_by_streak = False
@@ -1422,7 +1488,11 @@ def auto_entry_scan(positions):
                 if mult < 1.0:
                     q2 = _qty_by_step(sym, notional * mult / price)
                     if q2 is None:
-                        log_event(f'⚠️ STREAK SIZE {sym}: урезанный размер < minOrderQty — вход пропущен')
+                        _step, _min_qty, _floored = _qty_limits_for_message(
+                            sym, notional * mult / price)
+                        log_event(_streak_skip_message(
+                            sym, qty=_floored, min_qty=_min_qty, margin=margin,
+                            lev=lev, mult=mult, price=price, step=_step))
                         skipped_by_streak = True
                     else:
                         qty = q2
