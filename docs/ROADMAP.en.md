@@ -31,7 +31,7 @@
 | RPC REST API (51 path handlers GET+POST, see `docs/API.md`) | ✅ prod |
 | One-click trading through Hermes chat | ✅ prod |
 | Alerts (ntfy + Telegram) | ✅ prod |
-| Tests: 52 checks in `test_smoke.py` + **891** in `tests/` (`python3 -m pytest -q -m "not integration"`, 22.12); CI runs 5 scripts + full `pytest -m "not integration"` (T4 closed) | ✅ prod |
+| Tests: 52 checks in `test_smoke.py` + **1013** in `tests/` (`python3 -m pytest -q -m "not integration"`, 29.12); CI runs 5 scripts + full `pytest -m "not integration"` (T4 closed); quality gates — `bash checks.sh` (CI job `quality-gates`) | ✅ prod |
 
 ## Roadmap
 

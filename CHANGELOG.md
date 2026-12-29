@@ -7,6 +7,37 @@
 
 ---
 
+## [Unreleased] — 2026-12-29
+
+### Changed
+- **Порог входа: лимитка не глубже 1 % от рынка** (было 3 %). `auto_entry._ENTRY_MAX_SLIP_DEFAULT = 0.01`,
+  env `BYBIT_ENTRY_MAX_SLIP`; `_entry_level_price` двигает уровень только вниз, потолок — `min(cur*slip, ATR)`.
+  Причина: `fill_funnel_report.py --hours 168` → placed=163, filled=6, expired=152. A/B-регламент —
+  `docs/strategy-tuning-lane.md`, checkpoint ≈ 04.01.2027.
+- **Деплой на релизах**: сервис работает из `~/bybit-ws-releases/current` (симлинк на
+  `~/bybit-ws-releases/<short_sha>/`, `git archive`). `scripts/releases.sh` publish | list | rollback | doctor;
+  `deploy.sh` публикует релиз ДО рестарта, no-op при publish текущего, retention 5, Check 9 (`cwd` процесса == `current`);
+  шаблон юнита `deploy/bybit-ws.service.release`.
+- **Quality gates одной командой**: `checks.sh` (ruff-ратчет 46, mypy 4 файла, shellcheck, typos, deptry, pytest),
+  CI job `quality-gates` в `.github/workflows/test.yml`; `requirements.lock` (57 пинов из `/usr/bin/python3` 3.12.3) + `scripts/gen_lock.py`.
+
+### Fixed
+- **`exit_reason` для time-exit**: тег `exit_tag:<sym>:<side>` пишется в `apply_time_exits` до ордера;
+  `classify_exit` сравнивает с `TIME_EXIT_HOURS * 0.9` (литерал 48 был недостижим — `NO_MATCH` на 20 из 27 time-exit).
+- **Причина пропуска входа видима**: `_streak_skip_message` печатает qty/minOrderQty/margin/leverage/mult/price/step;
+  новая метка `SIZING FLOOR` (базовый размер < minOrderQty, streak не при чём).
+- **Тихие `except`**: AST-страж расширен на position_sizing/api/trailing_sl/auto_short/unified_sl; 6 голых `pass` → `log_event`; маркер `# silent-ok:`.
+- **self_learn**: `adjustments = None` до ветки journal — суточный блок падал `UnboundLocalError` при пустом journal.
+- **`auto_entry_scan`**: extract-method 631 → 433 строки, 15 гейтов-хелперов под characterization-тесты.
+
+### Added
+- Golden-тесты: `tests/test_golden_auto_entry_scan.py` (6), `tests/test_golden_auto_short.py` (7).
+- `tests/test_releases_script.py`, `tests/test_releases_safety.py`, `tests/test_requirements_lock.py`,
+  `tests/test_auto_entry_helpers.py`, `tests/test_exit_time_classification.py`, `tests/test_streak_size_message.py`,
+  `tests/test_self_learn_adjustments_init.py`.
+- `math_check.py` — проверка системы в R (expectancy, BE-винрейт, границы нормы, серии убытков).
+- GSC baseline `.gsc-baseline.json` (45 ключей) + `torch.load(weights_only=True)`.
+
 ## [Unreleased] — 2026-11-12
 
 ### Added

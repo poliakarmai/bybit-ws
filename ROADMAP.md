@@ -6,6 +6,22 @@
 Процесс ревью и полные отчёты аудитов ведутся вне репозитория (публичный репо —
 только код и продуктовые доки). Здесь — задачи и критерии приёмки.
 
+## ✅ Сделано 29.12.2026 (ревью → 6 тикетов → релизы, 1013 passed)
+
+| Что | Факт |
+|---|---|
+| T1 exit_reason | `3607cc4` — `exit_tag:<sym>:<side>` пишется в `apply_time_exits` до ордера; `_tagged_exit_reason`; порог `Time` в `classify_exit` = `TIME_EXIT_HOURS*0.9` (литерал 48 был недостижим: `NO_MATCH` на всех time-exit, 20 из 27) |
+| T2 причина пропуска | `2ce8a19` — `_streak_skip_message` (qty/minOrderQty/margin/leverage/mult/price/step) + метка `SIZING FLOOR` (базовый размер < minOrderQty, streak ни при чём) |
+| T3 страж тихих except | `ec03c52` — AST-страж расширен: + position_sizing, api, trailing_sl, auto_short, unified_sl; 6 голых `pass` → `log_event`; маркер `# silent-ok:` |
+| T4 golden-тесты | `162086a` — characterization на `auto_entry_scan` (6) и `check_auto_short` (7) перед рефакторингом |
+| T5 lock | `e08d8c4` — `requirements.lock` (57 пинов из `/usr/bin/python3` 3.12.3) + `scripts/gen_lock.py` + guard на untracked в `deploy.sh`; CI-фикс `b28e640` |
+| T6/T8 релизы | `91bff92`, `ec3a503` — `scripts/releases.sh` (publish/list/rollback/doctor), unit из `~/bybit-ws-releases/current`, publish ДО рестарта, no-op на текущем, retention 5, Check 9 `cwd == current`; шаблон `deploy/bybit-ws.service.release` |
+| T7 extract | `6f3b40d` — `auto_entry_scan` 631 → 433 строки, 15 гейтов-хелперов под golden |
+| fix self_learn | `49339bd` — `adjustments = None` до ветки journal (UnboundLocalError раз в сутки с 23.12 при пустом journal) |
+| Порог входа 1 % | 28.12: `_ENTRY_MAX_SLIP_DEFAULT = 0.01` (env `BYBIT_ENTRY_MAX_SLIP`), было 3 %. Before: `fill_funnel_report.py --hours 168` → placed=163, filled=6, expired=152. Оценка через 7 дней (≈04.01.2027), откат по `docs/strategy-tuning-lane.md` |
+| Quality gates | `c344411`, `1e0a743` — `checks.sh` (ruff-ратчет 46, mypy 4 файла, shellcheck, typos, deptry, pytest) в CI job `quality-gates`; GSC baseline (PR #8) |
+| Тесты | **1013 collected, 5 deselected** (`pytest -q -m "not integration" --collect-only` → 1013/1018, 29.12); smoke 52/52 |
+
 ## ✅ Сделано 21–22.12.2026 (учёт входа по филлу, живой бид, cap×TTL)
 
 | Что | Факт |
@@ -13,7 +29,7 @@
 | Учёт входа по ФИЛЛУ | `83d9fc6` — постановка пишет `pending_entries.json` (`add_pending_entry`), строка `trade_history` и дневной счётчик появляются только в `settle_pending_entries()` при `cumExecQty>0` + `avgPrice`; отмена без исполнения = «вход не зачтён». `order_rejected()`: `retCode 0` + `Cancelled` без филла — не вход. Тесты `tests/test_entry_accounting.py` (6) |
 | `EC_NoError` | `2acebf1` — у живого ордера Bybit `rejectReason='EC_NoError'`; отказ = статус Cancelled/Rejected/Deactivated без филла или rejectReason вне `{'', 'EC_NoError'}`. Первая версия заблокировала живой NEAR-ордер 22.12 04:21 |
 | Цена от живого бида | `9ea5712` — `_live_bid()` (bulk `/v5/market/tickers`, `bid1Price`, TTL 15с), `post_only_safe_price()` (лимитка покупки не выше бида), потолок ENTRY CAP от `_live_bid() or bb2['cur']`. Кейс ONDO 00:01: PostOnly-режект `EC_PostOnlyWillTakeLiquidity` при рынке ниже лимитки |
-| Paper-скрин cap×TTL | `scripts/paper_cap_sweep.py` — 17 сигналов эпохи 20.12, cap 1 %/1.5 %/2 %/3 % × TTL 2ч/24ч. Близкий cap даёт больше наливов, но все закрытые (n=3) — SL. **Прод-порог −3 % не меняли**, копим выборку до n≥30 |
+| Paper-скрин cap×TTL | `scripts/paper_cap_sweep.py` — 17 сигналов эпохи 20.12, cap 1 %/1.5 %/2 %/3 % × TTL 2ч/24ч. Близкий cap даёт больше наливов, но все закрытые (n=3) — SL. **Прод-порог −3 % не меняли**, копим выборку до n≥30 (снято 28.12: порог стал 1 %, см. раздел 29.12) |
 | Прочее | `acf1ec7` авто-снятие своих лимиток входа по TTL + чистка фантомных сделок; `b9d6571` универсум 30 символов (покрытие тикеров 100 %); `2e40589` убран двойной дисконт; `4e8878b` фикстура `scan` не пишет в боевые `pending_entries.json`/`ab_results` |
 | Тесты | **891 passed, 5 deselected** (22.12); mypy: 0 ошибок на 4 файлах |
 

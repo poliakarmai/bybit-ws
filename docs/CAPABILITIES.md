@@ -161,6 +161,16 @@ high_vol: max 5 позиций (приоритет над сессионным).
 | `BYBIT_ATR_TP_ENABLED` | — (дефолт) | 1 | ATR-based TP |
 | `BYBIT_PAPER_ENABLED` | — (дефолт) | 0 | Paper Trading |
 | `STRUCTURED_LOGGING` | — (дефолт) | 0 | JSON-логи в events.jsonl |
+| `BYBIT_ENTRY_MAX_SLIP` | — (дефолт) | 0.01 | Потолок цены лимитки входа: `cur − cur×slip` (не глубже 1% от рынка; с 28.12.2026, было 0.03). `0` → дефолт |
+| `BYBIT_GATE_ENFORCE` | — (дефолт) | 0 | Pre-trade gate: `1` = блокировать вход при провале гейта |
+| `BYBIT_SHORT_GUARD_STALE_HOURS` | — (дефолт) | 24 | Свежесть состояния SHORT-guard в `auto_short.py` |
+| `BYBIT_EXCHANGE` | — (дефолт) | bybit | Биржа в `exchange_adapter` (`bybit`\|`binance`\|`okx`) |
+
+Служебные (не флаги поведения): `BYBIT_REPO`, `BYBIT_RELEASES_DIR`, `BYBIT_HEALTH_FILE`
+(переопределение путей в `scripts/releases.sh`), `BYBIT_NO_RESTART=1` (rollback без systemctl),
+`BYBIT_DATA_DIR` (каталог state.db), `BYBIT_PROTECTIONS_STATE` (подмена state-файла в тестах),
+`BYBIT_LOG_SILENT=1` (тишина логов в тестах), `BYBIT_WS_PRODUCTION=1` (пути моделей),
+`BYBIT_RPC_URL`/`BYBIT_RPC_PORT` (MCP-клиент).
 
 > Значения получены из `~/.config/bybit-ws/env` 25.10. `BYBIT_AB_ENABLED=1` и `BYBIT_DSPY_ENABLED=1`
 > в проде — не «план», как писалось раньше; `BYBIT_ML_ENABLED` наоборот выключен.

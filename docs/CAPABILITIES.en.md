@@ -161,6 +161,16 @@ At startup: `PRAGMA integrity_check`.
 | `BYBIT_ATR_TP_ENABLED` | — (default) | 1 | ATR-based TP |
 | `BYBIT_PAPER_ENABLED` | — (default) | 0 | Paper Trading |
 | `STRUCTURED_LOGGING` | — (default) | 0 | JSON logs in events.jsonl |
+| `BYBIT_ENTRY_MAX_SLIP` | — (default) | 0.01 | Entry order price ceiling: `cur − cur×slip` (no deeper than 1% from market; since 28.12.2026, was 0.03). `0` → default |
+| `BYBIT_GATE_ENFORCE` | — (default) | 0 | Pre-trade gate: `1` = block entry when the gate fails |
+| `BYBIT_SHORT_GUARD_STALE_HOURS` | — (default) | 24 | SHORT-guard state freshness in `auto_short.py` |
+| `BYBIT_EXCHANGE` | — (default) | bybit | Exchange in `exchange_adapter` (`bybit`\|`binance`\|`okx`) |
+
+Service vars (not behaviour flags): `BYBIT_REPO`, `BYBIT_RELEASES_DIR`, `BYBIT_HEALTH_FILE`
+(path overrides in `scripts/releases.sh`), `BYBIT_NO_RESTART=1` (rollback without systemctl),
+`BYBIT_DATA_DIR` (state.db directory), `BYBIT_PROTECTIONS_STATE` (state file override in tests),
+`BYBIT_LOG_SILENT=1` (quiet logs in tests), `BYBIT_WS_PRODUCTION=1` (model paths),
+`BYBIT_RPC_URL`/`BYBIT_RPC_PORT` (MCP client).
 
 > Values were obtained from `~/.config/bybit-ws/env` on 25.10. `BYBIT_AB_ENABLED=1` and `BYBIT_DSPY_ENABLED=1`
 > are in prod, not “planned” as previously stated; `BYBIT_ML_ENABLED`, conversely, is disabled.

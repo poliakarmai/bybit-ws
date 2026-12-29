@@ -383,7 +383,7 @@ journalctl --user -u bybit-ws --no-pager | grep -E '[0-9a-f]{64}'  # HMAC-SHA256
 ```bash
 # Поиск незашифрованных ключей в рабочих директориях
 grep -rE '(BYBIT_API_KEY|BYBIT_API_SECRET|private.*key)' \
-  ~/.local/share/bybit-ws/ ~/.local/lib/bybit_ws/ \
+  ~/.local/share/bybit-ws/ ~/bybit-ws/ ~/bybit-ws-releases/ \
   --include='*.json' --include='*.yaml' --include='*.txt' --include='*.log' \
   2>/dev/null
 

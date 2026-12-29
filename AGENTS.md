@@ -11,9 +11,9 @@
 > Навигация для AI-агентов. Карта документации → [docs/INDEX.md](docs/INDEX.md) (EN: [docs/INDEX.en.md](docs/INDEX.en.md)).
 > **Язык документации (с 01.11.2026):** новые и правленые доки — на английском (`README.en.md`,
 > `docs/INDEX.en.md`), русская версия остаётся рядом. Перевод принимается только после
-> `python3 verify_translation.py <ru> <en>` (внутренний скрипт): сверяет URL, инлайн-код, блоки кода
+> `python3 ~/.hermes/scripts/verify_translation.py <ru> <en>` (внутренний скрипт, вне репо): сверяет URL, инлайн-код, блоки кода
 > и заголовки — машинный перевод любит «перевести» команду и переписать путь.
-> **Обновлено: 2026-10-28** — живые числа вынесены в команды (§ «Живые числа»), в тексте остались только инварианты и структура.
+> **Обновлено: 2026-12-29** — деплой на релизах (`~/bybit-ws-releases/current`, `scripts/releases.sh`), `checks.sh` (quality-gates), `requirements.lock`, живые числа — командами (§ «Живые числа»).
 > Документы старше 25.10, помеченные «архив», не читать: они описывают удалённое поведение.
 
 ## Что это
@@ -124,7 +124,10 @@ bybit-ws/
 │   ├── self_learn.py      ← Dynamic Bandit, Pareto MC, Drift, Ensemble, Causal
 │   ├── analyzer.py        ← Профиль + 4 bias-диагностики
 │   └── adapter.py         ← SQLite → нормализованные сделки
-├── deploy.sh             ← Деплой: test_logic_integrity (8) → test_smoke (52) → рестарт → canary (8 health-проверок)
+├── deploy.sh             ← Деплой: чистота → test_logic_integrity (8) → test_smoke (52) → publish релиза (releases.sh) → рестарт → canary (8 health-проверок) → Check 9 (cwd процесса == current)
+├── checks.sh             ← Все гейты одной командой: ruff-ратчет, mypy (4 файла), shellcheck, typos, deptry, pytest — её же гоняет CI (quality-gates)
+├── requirements.lock     ← 57 пинов из /usr/bin/python3 3.12.3 (scripts/gen_lock.py) — окружение сервисного интерпретатора
+├── scripts/releases.sh   ← Релизы: publish | list | rollback | doctor (~/bybit-ws-releases/<sha>, симлинк current, retention 5)
 ├── test_smoke.py         ← 52 проверки (PASS=52/FAIL=0, замер 2026-10-18) — то, что гоняют verify.sh и deploy.sh
 ├── paper_trade.py        ← Бэктестинг на исторических данных
 ├── bybit_ws/experiments/ ← Experiment Tree: воспроизводимые бэктесты + sandbox
@@ -210,7 +213,8 @@ python3 -m bybit_ws.experiments.parallel_sandbox --symbol SOLUSDT --days 180 --n
 ```bash
 systemctl --user start bybit-ws     # старт
 systemctl --user status bybit-ws    # статус
-bash deploy.sh                             # деплой: чистота → logic → smoke → рестарт → canary
+bash deploy.sh                             # деплой: чистота → logic → smoke → publish релиза → рестарт → canary → Check 9
+bash scripts/releases.sh rollback          # откат на предыдущий релиз (сервис живёт на ~/bybit-ws-releases/current)
 python3 test_smoke.py                      # тесты: 52 проверки (PASS=52/FAIL=0)
 ```
 
@@ -373,8 +377,9 @@ systemctl --user restart bybit-ws
 - [ ] `curl -s http://127.0.0.1:8766/health` → alive
 - [ ] `grep Heartbeat ~/.local/share/bybit-ws/events.log | tail -1` → свежий
 - [ ] `bash deploy.sh`
-- [ ] `grep "MemoryDenyWriteExecute" deploy/bybit-ws.service` — должен быть закомментирован
-- [ ] `grep "TimeoutStopSec" deploy/bybit-ws.service` — должен быть =90 (страховка; graceful-путь — `is_shutdown()`, см. Systemd Pitfalls)
+- [ ] `grep "MemoryDenyWriteExecute" deploy/bybit-ws.service.release` — должен быть закомментирован
+- [ ] `grep "TimeoutStopSec" deploy/bybit-ws.service.release` — должен быть =90 (страховка; graceful-путь — `is_shutdown()`, см. Systemd Pitfalls)
+- [ ] установленный юнит — `~/.config/systemd/user/bybit-ws.service` из `deploy/bybit-ws.service.release` (`WorkingDirectory=%h/bybit-ws-releases/current`)
 
 ## Systemd Pitfalls (v8.2, 04.08.2026)
 
