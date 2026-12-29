@@ -75,5 +75,31 @@ markers = [
 ]
 
 [tool.docstr-health]
-# build/lib — артефакты старых сборок (копии исходников), не сканируем.
+# build/lib — артефакты старых сборок (копии источников), не сканируем.
 excluded = [".venv", "__init__", "__pycache__", "build"]
+
+[tool.deptry]
+# bybit-ws: deptry (dev-quality-gates, категория Python). Проверяет объявленные
+# зависимости против реальных импортов. Baseline на 29.12.2026: 84 находки,
+# все — «опциональный/ленивый стек вне core»: ML/LSTM (torch, sklearn, joblib,
+# optuna, gymnasium, stable_baselines3, dspy, scipy) грузится лениво с
+# fallback (см. requirements.txt), остальное — telegram-бот/PDF/RPC-админка.
+# DEP002 (PyYAML/PyJWT «not used») — false positive из-за симлинк-структуры
+# bybit_ws/*.py -> ../*.py. Ключи — snake_case: deptry читает их как click-имена.
+# DEP003: pytest/telegram/_pytest «transitive» — в CI они ставятся из
+# requirements-dev, а deptry читает только [project].dependencies pyproject.toml;
+# гейт не должен зависеть от того, в каком файле объявлена dev-зависимость.
+ignore = ["DEP002", "DEP003"]
+extend_exclude = ["bybit_ws"]
+
+[tool.deptry.per_rule_ignores]
+DEP001 = [
+  "torch", "stable_baselines3", "gymnasium", "sklearn", "joblib",
+  "optuna", "dspy", "scipy", "aiosqlite", "websocket",
+  "telegram", "markdown", "weasyprint", "sweep_scan", "_pytest",
+  "pytest",  # dev-зависимость из requirements-dev (deptry читает [project] pyproject)
+]
+
+[tool.deptry.package_module_name_map]
+PyJWT = ["jwt"]
+pyyaml = ["yaml"]

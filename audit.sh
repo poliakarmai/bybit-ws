@@ -13,7 +13,7 @@ set -u
 REPO="$(cd "$(dirname "$0")" && pwd)"
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
-cd "$REPO"
+cd "$REPO" || exit 1
 
 spawn() {
   local name="$1"; shift

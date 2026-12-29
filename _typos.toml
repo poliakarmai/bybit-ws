@@ -1,0 +1,32 @@
+# typos — конфиг проекта bybit-ws.
+# Словарь доменных сокращений: это не опечатки, а имена из кода/доков.
+# Правило: добавлять сюда только реальные идентификаторы проекта, найденные
+# грепом; список не должен расти от случая к случаю.
+
+[default.extend-words]
+# PnL / uPnL / pnl — токенайзер режет на "Pn" + "L"
+Pn = "Pn"
+pn = "pn"
+# strat — сокращение strategy в отчётах и логах
+strat = "strat"
+# thr — порог (threshold) в stats_validation
+thr = "thr"
+# тикеры Bybit
+AKE = "AKE"
+# cpy — copy в backup_db.sh
+cpy = "cpy"
+# ttest / TPE — статистические термины (Welch t-test, Tree-structured Parzen Estimator)
+ttest = "ttest"
+TPE = "TPE"
+# RTO — recovery time objective
+RTO = "RTO"
+# lik — log-likelihood в HMM
+lik = "lik"
+# UPDAT — фрагмент UPDATE в доке
+UPDAT = "UPDAT"
+# afe — кусок слова safetensors
+afe = "afe"
+
+[files]
+# Архив: исторические документы, опечатки в них не чиним.
+extend-exclude = ["docs/archive"]
