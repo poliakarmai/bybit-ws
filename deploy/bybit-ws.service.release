@@ -1,0 +1,27 @@
+[Unit]
+Description=Bybit WebSocket Monitor — real-time positions, alerts, rebalance triggers
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# cwd обязателен: в $HOME лежит старая копия пакета (~/bybit_ws), и запуск
+# из домашнего каталога резолвит bybit_ws в неё → ModuleNotFoundError: universe.
+# Релиз: current — симлинк на ~/bybit-ws-releases/<sha> (см. scripts/releases.sh).
+WorkingDirectory=%h/bybit-ws-releases/current
+# Секреты и флаги (BYBIT_API_KEY/SECRET, REGIME_AUTO, PUSH_ENABLED, NTFY_TOPIC...) — из env.
+EnvironmentFile=%h/.config/bybit-ws/env
+# hermes send (алерты) без HERMES_HOME берёт профиль poliakarm, где нет
+# TELEGRAM_BOT_TOKEN → rc=1, 6192 потерянных алертов с 09.12. Главный профиль
+# ~/.hermes токен содержит; отправка с ним проверена — 'sent'.
+Environment=HERMES_HOME=%h/.hermes
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -m bybit_ws.main_async
+Restart=always
+RestartSec=15
+TimeoutStopSec=90
+StandardOutput=append:%h/.local/share/bybit-ws/events.log
+StandardError=append:%h/.local/share/bybit-ws/events.log
+
+[Install]
+WantedBy=default.target
