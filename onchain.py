@@ -35,6 +35,7 @@ from .file_utils import safe_json_write
 
 ONCHAIN_CACHE = os.path.join(DATA_DIR, "onchain.json")
 CACHE_TTL = 86400  # 24 часа
+RETRY_TTL = 3600  # неудачный прогон (429/сеть): пробуем снова через час
 
 
 def fetch_onchain_metrics(timeout: float = 10.0) -> dict[str, Any]:
@@ -240,10 +241,16 @@ def check(now: float | None = None, *, fetch=None) -> str:
     # Проверка кэша
     if os.path.exists(ONCHAIN_CACHE):
         mtime = os.path.getmtime(ONCHAIN_CACHE)
-        if now - mtime < CACHE_TTL:
+        try:
             with open(ONCHAIN_CACHE) as f:
                 cached = json.load(f)
-            cached["from_cache"] = True
+        except (OSError, ValueError) as e:
+            log_event(f"⚠️ onchain cache read: {type(e).__name__}: {e}")
+            cached = {}
+        # Неудачный прогон (все метрики в 429) держим в кэше 1 ч, а не 24 ч,
+        # иначе дневной лимит бесплатного тира 10 запросов/час запирает слой на сутки.
+        cache_ttl = CACHE_TTL if cached.get("ok", True) else RETRY_TTL
+        if now - mtime < cache_ttl:
             return ""  # Кэш ещё свежий, алерт не нужен
     
     # Получение метрик
@@ -280,18 +287,21 @@ def check(now: float | None = None, *, fetch=None) -> str:
     # Сборка observation
     observation = build_observation(price, metrics, closes_m, closes_d)
     observation["errors"] = errors
+    observation["ok"] = not errors
     observation["timestamp"] = now
     observation["from_cache"] = False
     
     # Читаем предыдущий режим ДО перезаписи
     prev_mode = None
+    prev_ok = True
     if os.path.exists(ONCHAIN_CACHE):
         try:
             with open(ONCHAIN_CACHE) as f:
                 prev = json.load(f)
             prev_mode = prev.get("mode")
-        except Exception:
-            pass
+            prev_ok = bool(prev.get("ok", True))
+        except (OSError, ValueError) as e:
+            log_event(f"⚠️ onchain prev read: {type(e).__name__}: {e}")
     
     # Сохранение в кэш
     safe_json_write(ONCHAIN_CACHE, observation)
@@ -311,7 +321,7 @@ def check(now: float | None = None, *, fetch=None) -> str:
     log_event(log_msg)
     
     # Если режим изменился — вернуть алерт
-    if prev_mode is not None and prev_mode != observation["mode"]:
+    if prev_mode is not None and prev_ok and observation["ok"] and prev_mode != observation["mode"]:
         return f"⛓️ On-chain режим изменился: {prev_mode} → {observation['mode']} (price={price:.2f})"
     
     return ""
