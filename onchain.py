@@ -249,7 +249,10 @@ def check(now: float | None = None, *, fetch=None) -> str:
             cached = {}
         # Неудачный прогон (все метрики в 429) держим в кэше 1 ч, а не 24 ч,
         # иначе дневной лимит бесплатного тира 10 запросов/час запирает слой на сутки.
-        cache_ttl = CACHE_TTL if cached.get("ok", True) else RETRY_TTL
+        # Старые снимки (без поля ok) считаем неуспешными, если в них есть errors —
+        # иначе первый прогон с 429 запирал слой на сутки.
+        cached_ok = cached.get("ok", not cached.get("errors"))
+        cache_ttl = CACHE_TTL if cached_ok else RETRY_TTL
         if now - mtime < cache_ttl:
             return ""  # Кэш ещё свежий, алерт не нужен
     
