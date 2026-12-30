@@ -385,6 +385,430 @@ def should_disable_short(window: int = 30, min_pf: float = 1.0,
         return False
 
 
+def _short_prefilter(sym, last_price, state, now, *,
+                     COOLDOWN, DRY_SPELL_THRESHOLD, DRY_SPELL_COOLDOWN,
+                     MAX_SHORTS, active_shorts, n_actions):
+    """P1 (строки 485–507): MAX_SHORTS, price, cooldown, dry-spell.
+
+    Возврат: ``'break'`` | ``'continue'`` | ``'ok'``."""
+    if active_shorts + n_actions >= MAX_SHORTS:
+        return 'break'
+    if last_price <= 0:
+        return 'continue'
+    # Проверка кулдауна
+    if sym in state and now - state[sym].get('last_short_ts', 0) < COOLDOWN:
+        log_event(f'🚫 auto_short: {sym} в кулдауне — пропускаю')
+        return 'continue'
+    # Фаза 6.8: Throttle dry spells — пропускаем «сухие» символы
+    if sym in state:
+        dry_count = state[sym].get('dry_spell_count', 0)
+        dry_since = state[sym].get('dry_spell_since', 0)
+        if dry_count >= DRY_SPELL_THRESHOLD and now - dry_since < DRY_SPELL_COOLDOWN:
+            log_event(f'🚫 auto_short: {sym} dry-spell throttle ({dry_count} холостых) — пропускаю')
+            return 'continue'
+        if dry_since and now - dry_since >= DRY_SPELL_COOLDOWN:
+            state[sym]['dry_spell_count'] = 0
+            state[sym]['dry_spell_since'] = 0
+    return 'ok'
+
+
+def _short_tier_gates(sym, t, last_price, is_junk, *,
+                      TIER_AB, BB_SHORT_THRESHOLD, JUNK_PUMP_THRESHOLD,
+                      _weekly_uptrend, _wk_blocked, processed_syms, deadline,
+                      actions):
+    """P2 (строки 509–577): blacklist, BB, junk-tier, WK10, shadow, MTF, deadline.
+
+    Возврат: ``'skip'`` | ``'break'`` | ``(bb, bb_pct, middle, mtf_conf)``."""
+    # Перманентный blacklist: символы, в которые НЕ входить вообще (после крупных убытков и т.п.)
+    from .symbol_blacklist import is_blacklisted as _is_blacklisted
+    if _is_blacklisted(sym):
+        log_event(f'🚫 auto_short: {sym} в blacklist — пропускаю')
+        return 'skip'
+
+    # Проверка BB
+
+    # Проверка BB
+    try:
+        bb = _get_bb_ws(sym, 'D')
+        if not bb:
+            return 'skip'
+        upper = float(bb.get('upper', 0))
+        middle = float(bb.get('middle', 0))
+        lower = float(bb.get('lower', 0))
+        if upper <= 0 or upper == lower:
+            return 'skip'
+        bb_pct = (last_price - lower) / (upper - lower) * 100 if upper != lower else 0
+    except Exception as e:
+        log_event(f'⚠️ auto_short BB {sym}: {e}')
+        return 'skip'
+
+    processed_syms.add(sym)  # Фаза 6.8: символ прошёл BB — считаем проверенным
+
+    # Early exit: если time budget исчерпан — не тратим время на threshold-проверки
+    if time.time() > deadline:
+        log_event(f'⏱️ check_auto_short: budget исчерпан на {sym} (кандидатов проверено, actions={len(actions)})')
+        return 'break'
+
+    # ── Шлак-режим: дневной рост ≥ 80% ──
+    if is_junk:
+        chg_pct = float(t.get('price24hPcnt', 0) or 0)
+        if chg_pct < JUNK_PUMP_THRESHOLD:
+            return 'skip'
+        # BB тоже должен быть перегрет (но порог мягче — 70% вместо 85%)
+        if bb_pct < 70:
+            return 'skip'
+    else:
+        # Tier A/B — обычный фильтр BB
+        if bb_pct < BB_SHORT_THRESHOLD:
+            log_event(f'🚫 auto_short: {sym} BB={bb_pct:.0f}% < {BB_SHORT_THRESHOLD}% — пропускаю')
+            return 'skip'
+
+    # ── WK10-гейт: недельный бык → SHORT не даём (A/B-тир; junk — pump-fade рука) ──
+    if not is_junk and _weekly_uptrend(sym):
+        _wk_blocked.append(sym)
+        return 'skip'
+
+    # ── Shadow logger: фиксируем BB-кандидата + L2 imbalance (post-mortem мгновенных SL) ──
+    try:
+        from .shadow_logger import log_candidate
+        log_candidate(sym, 'Sell', last_price, bb_pct=round(bb_pct, 1))
+    except Exception as e:
+        log_event(f'⚠️ auto_short non-critical: {e}')
+
+    # ── Фаза 4.3.1: Multi-TF конфлюенс-фильтр для SHORT ──
+    mtf_conf = _check_short_mtf(sym)
+    if mtf_conf is False:
+        return 'skip'
+
+    # Проверка time budget — останавливаемся если подходим к таймауту
+    if time.time() > deadline:
+        log_event(f'⏱️ check_auto_short: budget исчерпан (обработано {len(actions)} входов)')
+        return 'break'
+
+    return (bb, bb_pct, middle, mtf_conf)
+
+
+def _short_score_and_size(sym, bb, t, is_junk, last_price, middle, mtf_conf, *,
+                          SHORT_MIN_SCORE, SHORT_LEVERAGE):
+    """P3 (строки 579–612): score, vol-filter, margin, qty, price.
+
+    Возврат: ``dict`` с полями ордера или ``None`` (пропуск)."""
+    # ── Фаза 5.7: 9-метричный SHORT-скоринг ──
+    short_sc = short_score_coin(sym, bb, t, is_junk)
+    short_score = short_sc['score'] if short_sc else 35  # fallback: средний скор
+    # ── Тормоз overtrading: вход только при высоком 9-метричном скоре ──
+    if short_score < SHORT_MIN_SCORE:
+        log_event(f'🚫 auto_short: {sym} score={short_score} < {SHORT_MIN_SCORE} — пропускаю (overtrading)')
+        return None
+    # Volatility filter: block high-vol symbols, scale margin (fail-open)
+    from .volatility_filter import is_high_volatility, volatility_scale
+    blocked, _ratio, reason = is_high_volatility(sym)
+    if blocked:
+        log_event(f'🚫 VOL-FILTER {sym}: {reason}')
+        return None
+    normalized_short = min(10, max(5, short_score / 5))  # 25→5, 50→10
+    short_margin = margin_for_strategy('short', score=normalized_short, symbol=sym) * volatility_scale(sym)
+    # ── Фаза 4.3.6: MTF-конфлюенс → бонус к позиции ──
+    if isinstance(mtf_conf, dict):
+        mtf_c = mtf_conf.get('confluence', 0)
+        if mtf_c == 3:
+            short_margin *= 1.5   # +50% при 3/3
+        elif mtf_c == 2:
+            short_margin *= 1.15  # +15% при 2/3
+    if short_margin <= 0:
+        return None
+    usdt_qty = short_margin * SHORT_LEVERAGE
+    qty_step = _get_lot_step(sym)
+    qty = math.ceil(usdt_qty / last_price / qty_step) * qty_step
+    # Round to qty_step decimals (fixes floating-point: 4.6000000000000005 → 4.6)
+    qty_decimals = len(str(qty_step).split('.')[1]) if '.' in str(qty_step) else 0
+    qty = round(qty, qty_decimals)
+    if qty <= 0:
+        return None
+
+    price = _round_to_tick(last_price, sym)
+    tp_price = _round_to_tick(middle, sym)
+    return {
+        'qty': qty, 'price': price, 'tp_price': tp_price,
+        'short_margin': short_margin, 'short_score': short_score,
+        'short_sc': short_sc,
+    }
+
+
+def _short_place_and_record(sym, qty, price, tp_price, short_margin, short_score,
+                            short_sc, bb_pct, bb, is_junk, t, mtf_conf,
+                            state, now, _regime_name, positions, *,
+                            ENTRY_OFFSET, SHORT_LEVERAGE, SL_PCT, SL_PCT_JUNK,
+                            TIER_AB):
+    """P4 (строки 616–878): pending-sell, funds, gates, order, trading-stop, state.
+
+    ``try:`` остаётся в цикле ``check_auto_short``; внутри хелпера обёртки нет.
+    Возврат: ``'placed'`` | ``'skip'``."""
+    # Проверка: нет ли уже pending лимитного Sell на этот символ (дедупликация)
+    try:
+        all_orders = fetch_orders()
+        if not isinstance(all_orders, dict):
+            log_event(f'⚠️ Auto-SHORT {sym}: fetch_orders вернул не dict ({type(all_orders).__name__}), пропуск')
+            return 'skip'
+        pending_sells = [o for o in all_orders.values() if o.get('symbol') == sym
+                         and o.get('side') == 'Sell' 
+                         and o.get('orderStatus') == 'New'
+                         and o.get('orderType') == 'Limit']
+        if pending_sells:
+            log_event(f'⏭️ Auto-SHORT {sym}: уже есть pending лимитка Sell, пропуск')
+            return 'skip'
+    except Exception as e:
+        log_event(f'⚠️ Auto-SHORT {sym}: fetch_orders error, пропуск ({e})')
+        return 'skip'
+
+    # ── Проверка свободных средств перед отправкой ордера ──
+    try:
+        w = account_wallet()
+        available_usdt = w['available'] if w else 0.0
+        required = short_margin * 1.05
+        if available_usdt < required:
+            log_event(f'💰 LOW FUNDS SHORT {sym}: need ${required:.1f}, have ${available_usdt:.1f} — skipping')
+            return 'skip'
+    except Exception as e:
+        log_event(f'⚠️ auto_short non-critical: {e}')
+
+    # Orderbook imbalance filter для SHORT убран 03.12: counterfactual-валидация
+    # (597 эпизодов) не нашла эджа (PF 0.8, градиента по imbalance нет) — порог 0.45
+    # был шумом, а не сигналом. LONG-фильтр в auto_entry оставлен (эдж подтверждён).
+
+    # ── Volume confirmation filter (28.06) ──
+    try:
+        from .volume_filter import volume_ok
+        vol_ok, vol_reason = volume_ok(sym)
+        if not vol_ok:
+            log_event(f'📊 VOL BLOCK {sym}: {vol_reason}')
+            return 'skip'
+    except Exception as e:
+        log_event(f'⚠️ auto_short non-critical: {e}')
+
+    # ── Фаза 6.8: Cross-model entry judge (Nemotron) ──
+    try:
+        from .entry_judge import should_enter as judge_should_enter
+        _est_sl = price * 1.03 if price > 0 else None  # SL на 3% выше для SHORT
+        _limit_price = _round_to_tick(price * (1 + ENTRY_OFFSET), sym)
+        can_enter, judge_reason = judge_should_enter(
+            symbol=sym, side='Sell', score=short_score,
+            bb_pos=bb_pct, entry_price=_limit_price,
+            cur_price=price,
+            sl_price=_est_sl,
+            funding_rate=short_sc.get('funding', 0.0) if short_sc else 0.0,
+            bb_lower=bb.get('lower', 0), bb_upper=bb.get('upper', 0),
+            mtf_confluence=mtf_conf.get('confluence', 0) if isinstance(mtf_conf, dict) else 0,
+        )
+        if not can_enter:
+            log_event(f'🧑‍⚖️ ENTRY JUDGE BLOCK SHORT {sym}: {judge_reason}')
+            return 'skip'
+    except Exception as e:
+        log_event(f'⚠️ entry_judge short {sym}: {e}')
+        return 'skip'  # fail-closed: при ошибке судьи — не входим
+
+    # ── Symbol concentration check (28.06.2026) ──
+    try:
+        from .risk_manager import check_symbol_concentration
+        conc_ok, conc_reason, _conc_pct = check_symbol_concentration(sym, short_margin, positions)
+        if not conc_ok:
+            log_event(f'⚠️ CONC BLOCK SHORT {sym}: {conc_reason}')
+            return 'skip'
+    except Exception as e:
+        # fail-closed: без проверки концентрации не входим
+        log_event(f'⚠️ CONC CHECK FAILED SHORT {sym}: {e} — вход заблокирован')
+        return 'skip'
+
+    # ── Корреляция для SHORT (enforce): блокировка при r>0.85 ──
+    if positions:
+        try:
+            from .correlation import max_corr_with_open
+            _mc, _csym = max_corr_with_open(sym, positions)
+            if _mc > 0.85:
+                log_event(f'🔗 CORR SHORT {sym}: r={_mc:+.2f} с {_csym} > 0.85 — вход заблокирован')
+                return 'skip'
+        except Exception as e:
+            log_event(f'⚠️ CORR SHORT {sym}: {e}')
+
+    # Лимитный SHORT: Sell выше рынка на +entry_offset% — ждём отскока для входа
+    limit_price = _round_to_tick(price * (1 + ENTRY_OFFSET), sym)
+    # ── Плечо стратегии на биржу ДО ордера (этап 2 аудита) ──
+    set_leverage(sym, SHORT_LEVERAGE)
+    order = None
+    for pos_idx in (0, 1, 2):
+        order = bybit('POST', '/v5/order/create', {
+            'category': 'linear',
+            'symbol': sym,
+            'side': 'Sell',
+            'orderType': 'Limit',
+            'qty': str(qty),
+            'price': str(limit_price),
+            'positionIdx': pos_idx,
+            'timeInForce': 'PostOnly',
+            'orderLinkId': f'as_{sym.lower()}_{int(time.time())}',
+        })
+        if order and order.get('retCode') == 0:
+            break
+    if not order or order.get('retCode') != 0:
+        log_event(f'⚠️ Auto-SHORT {sym}: ошибка — {order.get("retMsg","?") if order else "no response"}')
+        return 'skip'
+    # ── Сверка фактического плеча (mismatch → алерт) ──
+    learn_position_idx(sym, pos_idx)
+    verify_leverage(sym, SHORT_LEVERAGE)
+
+    # ── Canary: маркируем SHORT-вход для матчинга при закрытии ──
+    try:
+        from bybit_ws.journal.self_learn import (
+            mark_canary_entry,
+            should_use_canary,
+        )
+        if should_use_canary():
+            mark_canary_entry(sym, 'sell', time.time())
+    except Exception as e:
+        log_event(f'⚠️ auto_short non-critical: {e}')
+
+    state_entry = {
+        'last_short_ts': now,
+        'entry_price': price,
+        'qty': qty,
+        'bb_pct': round(bb_pct, 1),
+        'is_junk': is_junk,
+    }
+
+    # ── Телеметрия входа (17.09.2026): диагностика для trade_history при закрытии ──
+    try:
+        from bybit_ws.state_db import db as sync_db
+
+        from .auto_entry import _calc_rsi as _calc_rsi_tel
+        _rsi_tel = _calc_rsi_tel(sym)
+        _reason = ('junk' if is_junk else 'tier_ab')
+        _funding = (short_sc or {}).get('funding')
+        _confluence = mtf_conf.get('confluence') if isinstance(mtf_conf, dict) else None
+        sync_db.save_entry_diagnostic(
+            sym, 'Sell',
+            bb_pct=round(bb_pct, 1),
+            rsi=_rsi_tel,
+            entry_reason=_reason,
+            score=short_score,
+            regime=_regime_name,
+            funding=_funding,
+            confluence=_confluence,
+        )
+        # Открытая строка с телеметрией с первого дня (06.12.2026,
+        # зеркало auto_entry.record_entry): score/regime раньше были NULL.
+        sync_db.record_entry(
+            symbol=sym, side='Sell', strategy='auto_short',
+            entry_price=price, size=qty,
+            bb_pct=round(bb_pct, 1), rsi=_rsi_tel,
+            entry_reason=_reason,
+            score=short_score, regime=_regime_name,
+            funding=_funding, confluence=_confluence,
+        )
+    except Exception as e:
+        log_event(f'⚠️ auto_short non-critical: {e}')
+
+    # ── MTF-бонус (один раз, для обеих веток) ──
+    mtf_bonus = ''
+    if isinstance(mtf_conf, dict):
+        c = mtf_conf.get('confluence', 0)
+        mtf_bonus = f' | MTF:{c}/3'
+        if c == 3: mtf_bonus += ' +50%'
+        elif c == 2: mtf_bonus += ' +15%'
+
+    if is_junk:
+        # ── Фаза 9.1 риск-фикс: junk-шорт С SL при входе, БЕЗ DCA-мартингейла ──
+        # Было: no_sl=True + DCA на +100%/+120% → хвостовые убытки (STX -$104, GRAM -$44).
+        # Теперь: жёсткий SL +7% при входе. Усреднение против тренда отключено.
+        chg_pct = float(t.get('price24hPcnt', 0) or 0)
+
+        # SL + TP через trading-stop (атомарно, SL ставится сразу)
+        sl_price = _round_to_tick(price * (1 + SL_PCT_JUNK), sym)
+        ts_body = {
+            'category': 'linear',
+            'symbol': sym,
+            'positionIdx': position_idx(sym, 'Sell'),
+            'stopLoss': str(sl_price),
+            'slTriggerBy': 'MarkPrice',
+        }
+        if tp_price < price:  # для шорта TP должен быть НИЖЕ входа
+            ts_body['takeProfit'] = str(tp_price)
+            ts_body['tpTriggerBy'] = 'MarkPrice'
+        ts_resp = bybit('POST', '/v5/position/trading-stop', ts_body)
+        ts_ok = bool(ts_resp) and ts_resp.get('retCode') == 0
+        if not ts_ok:
+            msg = ts_resp.get('retMsg', '?') if ts_resp else 'no response'
+            log_event(f'⛔ TRADING-STOP {sym}: {msg} — позиция без SL/TP')
+            add_alert('SL', f'⛔ {sym}: trading-stop отклонён ({msg})')
+        # state не должен врать: no_sl=True, если биржа стоп не принял
+        state_entry['no_sl'] = not ts_ok
+        if ts_ok:
+            state_entry['sl'] = sl_price
+            state_entry['tp'] = tp_price
+        state_entry['pump_pct'] = round(chg_pct * 100, 1)
+        state_entry['dca_levels'] = []      # мартингейл отключён (риск-фикс)
+        state_entry['dca_placed'] = []
+
+        state[sym] = state_entry
+        _save_state(state)
+
+        msg = (f'🔴 SHORT JUNK {sym}: вход ${price:.6f} лимит ${limit_price:.6f} ×{qty} ({SHORT_LEVERAGE}x) | '
+               f'score={short_score} памп +{chg_pct*100:.0f}% | SL ${sl_price:.4f} (+{SL_PCT_JUNK*100:.0f}%) | TP ${tp_price:.6f}{mtf_bonus}')
+        add_alert('ENTRY', msg)
+        log_event(msg)
+        return 'placed'
+
+    else:
+        # ── Tier A/B: SL отложен на 20 мин (23.06.2026), TP сразу ──
+        sl_pct = SL_PCT_JUNK if sym not in TIER_AB else SL_PCT
+        # ── self-learn: canary/symbol sl_pct (в % → доля) переопределяет конфиг, с guard ──
+        try:
+            from .journal.self_learn import get_canary_param, get_symbol_params
+            _sl = get_symbol_params(sym, 'sl_pct', None)
+            _sl = get_canary_param('sl_pct', _sl, symbol=sym, side='sell')
+            if isinstance(_sl, (int, float)) and 0 < _sl <= 30:
+                sl_pct = _sl / 100.0
+        except Exception as e:
+            log_event(f'⚠️ auto_short non-critical: {e}')
+        sl_price = _round_to_tick(price * (1 + sl_pct), sym)
+
+        # TP ставим сразу, SL — через trading-stop без stopLoss
+        ts_body = {
+            'category': 'linear',
+            'symbol': sym,
+            'positionIdx': position_idx(sym, 'Sell'),
+        }
+        if tp_price < price:  # для шорта TP должен быть НИЖЕ входа
+            ts_body['takeProfit'] = str(tp_price)
+            ts_body['tpTriggerBy'] = 'MarkPrice'
+        
+        # Фаза 11 C3: SL ставим СРАЗУ для всех (Tier A/B тоже).
+        # Было: Tier A/B → no_sl=True, SL «через 20 мин» через auto_sl —
+        # но auto_sl в async-цикле не вызывается, позиция висела без SL.
+        ts_body['stopLoss'] = str(sl_price)
+        ts_body['slTriggerBy'] = 'MarkPrice'
+        ts_resp = bybit('POST', '/v5/position/trading-stop', ts_body)
+        ts_ok = bool(ts_resp) and ts_resp.get('retCode') == 0
+        if not ts_ok:
+            msg = ts_resp.get('retMsg', '?') if ts_resp else 'no response'
+            log_event(f'⛔ TRADING-STOP {sym}: {msg} — позиция без SL/TP')
+            add_alert('SL', f'⛔ {sym}: trading-stop отклонён ({msg})')
+        state_entry['no_sl'] = not ts_ok
+        if ts_ok:
+            state_entry['sl'] = sl_price
+            state_entry['tp'] = tp_price
+
+        state[sym] = state_entry
+        _save_state(state)
+
+        sl_note = '⏳SL-20min' if state_entry.get('no_sl') else f'SL ${sl_price:.4f} (+{sl_pct*100:.0f}%)'
+        msg = (f'🔴 SHORT {sym}: вход ${price:.6f} лимит ${limit_price:.6f} ×{qty} ({SHORT_LEVERAGE}x) | '
+               f'score={short_score} BB={bb_pct:.0f}% | {sl_note} | '
+               f'TP ${tp_price:.4f}{mtf_bonus}')
+        add_alert('ENTRY', msg)
+        log_event(msg)
+        return 'placed'
+
+
 def check_auto_short(positions):
     """Сканировать перегретые монеты и ставить SHORT.
     Вызывается каждые 10 циклов (5 мин)."""
@@ -482,400 +906,52 @@ def check_auto_short(positions):
             return None
 
     for t in candidates:
-        if active_shorts + len(actions) >= MAX_SHORTS:
-            break
-
         sym = t['symbol']
         last_price = float(t.get('lastPrice', 0) or 0)
-        if last_price <= 0:
-            continue
 
-        # Проверка кулдауна
-        if sym in state and now - state[sym].get('last_short_ts', 0) < COOLDOWN:
-            log_event(f'🚫 auto_short: {sym} в кулдауне — пропускаю')
+        pf = _short_prefilter(
+            sym, last_price, state, now,
+            COOLDOWN=COOLDOWN, DRY_SPELL_THRESHOLD=DRY_SPELL_THRESHOLD,
+            DRY_SPELL_COOLDOWN=DRY_SPELL_COOLDOWN,
+            MAX_SHORTS=MAX_SHORTS, active_shorts=active_shorts,
+            n_actions=len(actions))
+        if pf == 'break':
+            break
+        if pf == 'continue':
             continue
-
-        # Фаза 6.8: Throttle dry spells — пропускаем «сухие» символы
-        if sym in state:
-            dry_count = state[sym].get('dry_spell_count', 0)
-            dry_since = state[sym].get('dry_spell_since', 0)
-            if dry_count >= DRY_SPELL_THRESHOLD and now - dry_since < DRY_SPELL_COOLDOWN:
-                log_event(f'🚫 auto_short: {sym} dry-spell throttle ({dry_count} холостых) — пропускаю')
-                continue
-            if dry_since and now - dry_since >= DRY_SPELL_COOLDOWN:
-                state[sym]['dry_spell_count'] = 0
-                state[sym]['dry_spell_since'] = 0
 
         is_junk = sym not in TIER_AB  # Tier C/D = шлак
 
-        # Перманентный blacklist: символы, в которые НЕ входить вообще (после крупных убытков и т.п.)
-        from .symbol_blacklist import is_blacklisted as _is_blacklisted
-        if _is_blacklisted(sym):
-            log_event(f'🚫 auto_short: {sym} в blacklist — пропускаю')
+        tg = _short_tier_gates(
+            sym, t, last_price, is_junk,
+            TIER_AB=TIER_AB, BB_SHORT_THRESHOLD=BB_SHORT_THRESHOLD,
+            JUNK_PUMP_THRESHOLD=JUNK_PUMP_THRESHOLD,
+            _weekly_uptrend=_weekly_uptrend, _wk_blocked=_wk_blocked,
+            processed_syms=processed_syms, deadline=deadline,
+            actions=actions)
+        if tg == 'skip':
             continue
-
-        # Проверка BB
-
-        # Проверка BB
-        try:
-            bb = _get_bb_ws(sym, 'D')
-            if not bb:
-                continue
-            upper = float(bb.get('upper', 0))
-            middle = float(bb.get('middle', 0))
-            lower = float(bb.get('lower', 0))
-            if upper <= 0 or upper == lower:
-                continue
-            bb_pct = (last_price - lower) / (upper - lower) * 100 if upper != lower else 0
-        except Exception as e:
-            log_event(f'⚠️ auto_short BB {sym}: {e}')
-            continue
-
-        processed_syms.add(sym)  # Фаза 6.8: символ прошёл BB — считаем проверенным
-
-        # Early exit: если time budget исчерпан — не тратим время на threshold-проверки
-        if time.time() > deadline:
-            log_event(f'⏱️ check_auto_short: budget исчерпан на {sym} (кандидатов проверено, actions={len(actions)})')
+        if tg == 'break':
             break
-
-        # ── Шлак-режим: дневной рост ≥ 80% ──
-        if is_junk:
-            chg_pct = float(t.get('price24hPcnt', 0) or 0)
-            if chg_pct < JUNK_PUMP_THRESHOLD:
-                continue
-            # BB тоже должен быть перегрет (но порог мягче — 70% вместо 85%)
-            if bb_pct < 70:
-                continue
-        else:
-            # Tier A/B — обычный фильтр BB
-            if bb_pct < BB_SHORT_THRESHOLD:
-                log_event(f'🚫 auto_short: {sym} BB={bb_pct:.0f}% < {BB_SHORT_THRESHOLD}% — пропускаю')
-                continue
-
-        # ── WK10-гейт: недельный бык → SHORT не даём (A/B-тир; junk — pump-fade рука) ──
-        if not is_junk and _weekly_uptrend(sym):
-            _wk_blocked.append(sym)
-            continue
-
-        # ── Shadow logger: фиксируем BB-кандидата + L2 imbalance (post-mortem мгновенных SL) ──
-        try:
-            from .shadow_logger import log_candidate
-            log_candidate(sym, 'Sell', last_price, bb_pct=round(bb_pct, 1))
-        except Exception as e:
-            log_event(f'⚠️ auto_short non-critical: {e}')
-
-        # ── Фаза 4.3.1: Multi-TF конфлюенс-фильтр для SHORT ──
-        mtf_conf = _check_short_mtf(sym)
-        if mtf_conf is False:
-            continue
-
-        # Проверка time budget — останавливаемся если подходим к таймауту
-        if time.time() > deadline:
-            log_event(f'⏱️ check_auto_short: budget исчерпан (обработано {len(actions)} входов)')
-            break
+        bb, bb_pct, middle, mtf_conf = tg
 
         # Шорт! Рассчитываем параметры
-        # ── Фаза 5.7: 9-метричный SHORT-скоринг ──
-        short_sc = short_score_coin(sym, bb, t, is_junk)
-        short_score = short_sc['score'] if short_sc else 35  # fallback: средний скор
-        # ── Тормоз overtrading: вход только при высоком 9-метричном скоре ──
-        if short_score < SHORT_MIN_SCORE:
-            log_event(f'🚫 auto_short: {sym} score={short_score} < {SHORT_MIN_SCORE} — пропускаю (overtrading)')
+        sizing = _short_score_and_size(
+            sym, bb, t, is_junk, last_price, middle, mtf_conf,
+            SHORT_MIN_SCORE=SHORT_MIN_SCORE, SHORT_LEVERAGE=SHORT_LEVERAGE)
+        if sizing is None:
             continue
-        # Volatility filter: block high-vol symbols, scale margin (fail-open)
-        from .volatility_filter import is_high_volatility, volatility_scale
-        blocked, _ratio, reason = is_high_volatility(sym)
-        if blocked:
-            log_event(f'🚫 VOL-FILTER {sym}: {reason}')
-            continue
-        normalized_short = min(10, max(5, short_score / 5))  # 25→5, 50→10
-        short_margin = margin_for_strategy('short', score=normalized_short, symbol=sym) * volatility_scale(sym)
-        # ── Фаза 4.3.6: MTF-конфлюенс → бонус к позиции ──
-        if isinstance(mtf_conf, dict):
-            mtf_c = mtf_conf.get('confluence', 0)
-            if mtf_c == 3:
-                short_margin *= 1.5   # +50% при 3/3
-            elif mtf_c == 2:
-                short_margin *= 1.15  # +15% при 2/3
-        if short_margin <= 0:
-            continue
-        usdt_qty = short_margin * SHORT_LEVERAGE
-        qty_step = _get_lot_step(sym)
-        qty = math.ceil(usdt_qty / last_price / qty_step) * qty_step
-        # Round to qty_step decimals (fixes floating-point: 4.6000000000000005 → 4.6)
-        qty_decimals = len(str(qty_step).split('.')[1]) if '.' in str(qty_step) else 0
-        qty = round(qty, qty_decimals)
-        if qty <= 0:
-            continue
-
-        price = _round_to_tick(last_price, sym)
-        tp_price = _round_to_tick(middle, sym)
 
         try:
-            # Проверка: нет ли уже pending лимитного Sell на этот символ (дедупликация)
-            try:
-                all_orders = fetch_orders()
-                if not isinstance(all_orders, dict):
-                    log_event(f'⚠️ Auto-SHORT {sym}: fetch_orders вернул не dict ({type(all_orders).__name__}), пропуск')
-                    continue
-                pending_sells = [o for o in all_orders.values() if o.get('symbol') == sym
-                                 and o.get('side') == 'Sell' 
-                                 and o.get('orderStatus') == 'New'
-                                 and o.get('orderType') == 'Limit']
-                if pending_sells:
-                    log_event(f'⏭️ Auto-SHORT {sym}: уже есть pending лимитка Sell, пропуск')
-                    continue
-            except Exception as e:
-                log_event(f'⚠️ Auto-SHORT {sym}: fetch_orders error, пропуск ({e})')
-                continue
-
-            # ── Проверка свободных средств перед отправкой ордера ──
-            try:
-                w = account_wallet()
-                available_usdt = w['available'] if w else 0.0
-                required = short_margin * 1.05
-                if available_usdt < required:
-                    log_event(f'💰 LOW FUNDS SHORT {sym}: need ${required:.1f}, have ${available_usdt:.1f} — skipping')
-                    continue
-            except Exception as e:
-                log_event(f'⚠️ auto_short non-critical: {e}')
-
-            # Orderbook imbalance filter для SHORT убран 03.12: counterfactual-валидация
-            # (597 эпизодов) не нашла эджа (PF 0.8, градиента по imbalance нет) — порог 0.45
-            # был шумом, а не сигналом. LONG-фильтр в auto_entry оставлен (эдж подтверждён).
-
-            # ── Volume confirmation filter (28.06) ──
-            try:
-                from .volume_filter import volume_ok
-                vol_ok, vol_reason = volume_ok(sym)
-                if not vol_ok:
-                    log_event(f'📊 VOL BLOCK {sym}: {vol_reason}')
-                    continue
-            except Exception as e:
-                log_event(f'⚠️ auto_short non-critical: {e}')
-
-            # ── Фаза 6.8: Cross-model entry judge (Nemotron) ──
-            try:
-                from .entry_judge import should_enter as judge_should_enter
-                _est_sl = price * 1.03 if price > 0 else None  # SL на 3% выше для SHORT
-                _limit_price = _round_to_tick(price * (1 + ENTRY_OFFSET), sym)
-                can_enter, judge_reason = judge_should_enter(
-                    symbol=sym, side='Sell', score=short_score,
-                    bb_pos=bb_pct, entry_price=_limit_price,
-                    cur_price=price,
-                    sl_price=_est_sl,
-                    funding_rate=short_sc.get('funding', 0.0) if short_sc else 0.0,
-                    bb_lower=bb.get('lower', 0), bb_upper=bb.get('upper', 0),
-                    mtf_confluence=mtf_conf.get('confluence', 0) if isinstance(mtf_conf, dict) else 0,
-                )
-                if not can_enter:
-                    log_event(f'🧑‍⚖️ ENTRY JUDGE BLOCK SHORT {sym}: {judge_reason}')
-                    continue
-            except Exception as e:
-                log_event(f'⚠️ entry_judge short {sym}: {e}')
-                continue  # fail-closed: при ошибке судьи — не входим
-
-            # ── Symbol concentration check (28.06.2026) ──
-            try:
-                from .risk_manager import check_symbol_concentration
-                conc_ok, conc_reason, _conc_pct = check_symbol_concentration(sym, short_margin, positions)
-                if not conc_ok:
-                    log_event(f'⚠️ CONC BLOCK SHORT {sym}: {conc_reason}')
-                    continue
-            except Exception as e:
-                # fail-closed: без проверки концентрации не входим
-                log_event(f'⚠️ CONC CHECK FAILED SHORT {sym}: {e} — вход заблокирован')
-                continue
-
-            # ── Корреляция для SHORT (enforce): блокировка при r>0.85 ──
-            if positions:
-                try:
-                    from .correlation import max_corr_with_open
-                    _mc, _csym = max_corr_with_open(sym, positions)
-                    if _mc > 0.85:
-                        log_event(f'🔗 CORR SHORT {sym}: r={_mc:+.2f} с {_csym} > 0.85 — вход заблокирован')
-                        continue
-                except Exception as e:
-                    log_event(f'⚠️ CORR SHORT {sym}: {e}')
-
-            # Лимитный SHORT: Sell выше рынка на +entry_offset% — ждём отскока для входа
-            limit_price = _round_to_tick(price * (1 + ENTRY_OFFSET), sym)
-            # ── Плечо стратегии на биржу ДО ордера (этап 2 аудита) ──
-            set_leverage(sym, SHORT_LEVERAGE)
-            order = None
-            for pos_idx in (0, 1, 2):
-                order = bybit('POST', '/v5/order/create', {
-                    'category': 'linear',
-                    'symbol': sym,
-                    'side': 'Sell',
-                    'orderType': 'Limit',
-                    'qty': str(qty),
-                    'price': str(limit_price),
-                    'positionIdx': pos_idx,
-                    'timeInForce': 'PostOnly',
-                    'orderLinkId': f'as_{sym.lower()}_{int(time.time())}',
-                })
-                if order and order.get('retCode') == 0:
-                    break
-            if not order or order.get('retCode') != 0:
-                log_event(f'⚠️ Auto-SHORT {sym}: ошибка — {order.get("retMsg","?") if order else "no response"}')
-                continue
-            # ── Сверка фактического плеча (mismatch → алерт) ──
-            learn_position_idx(sym, pos_idx)
-            verify_leverage(sym, SHORT_LEVERAGE)
-
-            # ── Canary: маркируем SHORT-вход для матчинга при закрытии ──
-            try:
-                from bybit_ws.journal.self_learn import (
-                    mark_canary_entry,
-                    should_use_canary,
-                )
-                if should_use_canary():
-                    mark_canary_entry(sym, 'sell', time.time())
-            except Exception as e:
-                log_event(f'⚠️ auto_short non-critical: {e}')
-
-            state_entry = {
-                'last_short_ts': now,
-                'entry_price': price,
-                'qty': qty,
-                'bb_pct': round(bb_pct, 1),
-                'is_junk': is_junk,
-            }
-
-            # ── Телеметрия входа (17.09.2026): диагностика для trade_history при закрытии ──
-            try:
-                from bybit_ws.state_db import db as sync_db
-
-                from .auto_entry import _calc_rsi as _calc_rsi_tel
-                _rsi_tel = _calc_rsi_tel(sym)
-                _reason = ('junk' if is_junk else 'tier_ab')
-                _funding = (short_sc or {}).get('funding')
-                _confluence = mtf_conf.get('confluence') if isinstance(mtf_conf, dict) else None
-                sync_db.save_entry_diagnostic(
-                    sym, 'Sell',
-                    bb_pct=round(bb_pct, 1),
-                    rsi=_rsi_tel,
-                    entry_reason=_reason,
-                    score=short_score,
-                    regime=_regime_name,
-                    funding=_funding,
-                    confluence=_confluence,
-                )
-                # Открытая строка с телеметрией с первого дня (06.12.2026,
-                # зеркало auto_entry.record_entry): score/regime раньше были NULL.
-                sync_db.record_entry(
-                    symbol=sym, side='Sell', strategy='auto_short',
-                    entry_price=price, size=qty,
-                    bb_pct=round(bb_pct, 1), rsi=_rsi_tel,
-                    entry_reason=_reason,
-                    score=short_score, regime=_regime_name,
-                    funding=_funding, confluence=_confluence,
-                )
-            except Exception as e:
-                log_event(f'⚠️ auto_short non-critical: {e}')
-
-            # ── MTF-бонус (один раз, для обеих веток) ──
-            mtf_bonus = ''
-            if isinstance(mtf_conf, dict):
-                c = mtf_conf.get('confluence', 0)
-                mtf_bonus = f' | MTF:{c}/3'
-                if c == 3: mtf_bonus += ' +50%'
-                elif c == 2: mtf_bonus += ' +15%'
-
-            if is_junk:
-                # ── Фаза 9.1 риск-фикс: junk-шорт С SL при входе, БЕЗ DCA-мартингейла ──
-                # Было: no_sl=True + DCA на +100%/+120% → хвостовые убытки (STX -$104, GRAM -$44).
-                # Теперь: жёсткий SL +7% при входе. Усреднение против тренда отключено.
-                chg_pct = float(t.get('price24hPcnt', 0) or 0)
-
-                # SL + TP через trading-stop (атомарно, SL ставится сразу)
-                sl_price = _round_to_tick(price * (1 + SL_PCT_JUNK), sym)
-                ts_body = {
-                    'category': 'linear',
-                    'symbol': sym,
-                    'positionIdx': position_idx(sym, 'Sell'),
-                    'stopLoss': str(sl_price),
-                    'slTriggerBy': 'MarkPrice',
-                }
-                if tp_price < price:  # для шорта TP должен быть НИЖЕ входа
-                    ts_body['takeProfit'] = str(tp_price)
-                    ts_body['tpTriggerBy'] = 'MarkPrice'
-                ts_resp = bybit('POST', '/v5/position/trading-stop', ts_body)
-                ts_ok = bool(ts_resp) and ts_resp.get('retCode') == 0
-                if not ts_ok:
-                    msg = ts_resp.get('retMsg', '?') if ts_resp else 'no response'
-                    log_event(f'⛔ TRADING-STOP {sym}: {msg} — позиция без SL/TP')
-                    add_alert('SL', f'⛔ {sym}: trading-stop отклонён ({msg})')
-                # state не должен врать: no_sl=True, если биржа стоп не приняла
-                state_entry['no_sl'] = not ts_ok
-                if ts_ok:
-                    state_entry['sl'] = sl_price
-                    state_entry['tp'] = tp_price
-                state_entry['pump_pct'] = round(chg_pct * 100, 1)
-                state_entry['dca_levels'] = []      # мартингейл отключён (риск-фикс)
-                state_entry['dca_placed'] = []
-
-                state[sym] = state_entry
-                _save_state(state)
-
-                msg = (f'🔴 SHORT JUNK {sym}: вход ${price:.6f} лимит ${limit_price:.6f} ×{qty} ({SHORT_LEVERAGE}x) | '
-                       f'score={short_score} памп +{chg_pct*100:.0f}% | SL ${sl_price:.4f} (+{SL_PCT_JUNK*100:.0f}%) | TP ${tp_price:.6f}{mtf_bonus}')
-                add_alert('ENTRY', msg)
+            result = _short_place_and_record(
+                sym, sizing['qty'], sizing['price'], sizing['tp_price'],
+                sizing['short_margin'], sizing['short_score'],
+                sizing['short_sc'], bb_pct, bb, is_junk, t, mtf_conf,
+                state, now, _regime_name, positions,
+                ENTRY_OFFSET=ENTRY_OFFSET, SHORT_LEVERAGE=SHORT_LEVERAGE,
+                SL_PCT=SL_PCT, SL_PCT_JUNK=SL_PCT_JUNK, TIER_AB=TIER_AB)
+            if result == 'placed':
                 actions.append(sym)
-                log_event(msg)
-
-            else:
-                # ── Tier A/B: SL отложен на 20 мин (23.06.2026), TP сразу ──
-                sl_pct = SL_PCT_JUNK if sym not in TIER_AB else SL_PCT
-                # ── self-learn: canary/symbol sl_pct (в % → доля) переопределяет конфиг, с guard ──
-                try:
-                    from .journal.self_learn import get_canary_param, get_symbol_params
-                    _sl = get_symbol_params(sym, 'sl_pct', None)
-                    _sl = get_canary_param('sl_pct', _sl, symbol=sym, side='sell')
-                    if isinstance(_sl, (int, float)) and 0 < _sl <= 30:
-                        sl_pct = _sl / 100.0
-                except Exception as e:
-                    log_event(f'⚠️ auto_short non-critical: {e}')
-                sl_price = _round_to_tick(price * (1 + sl_pct), sym)
-
-                # TP ставим сразу, SL — через trading-stop без stopLoss
-                ts_body = {
-                    'category': 'linear',
-                    'symbol': sym,
-                    'positionIdx': position_idx(sym, 'Sell'),
-                }
-                if tp_price < price:  # для шорта TP должен быть НИЖЕ входа
-                    ts_body['takeProfit'] = str(tp_price)
-                    ts_body['tpTriggerBy'] = 'MarkPrice'
-                
-                # Фаза 11 C3: SL ставим СРАЗУ для всех (Tier A/B тоже).
-                # Было: Tier A/B → no_sl=True, SL «через 20 мин» через auto_sl —
-                # но auto_sl в async-цикле не вызывается, позиция висела без SL.
-                ts_body['stopLoss'] = str(sl_price)
-                ts_body['slTriggerBy'] = 'MarkPrice'
-                ts_resp = bybit('POST', '/v5/position/trading-stop', ts_body)
-                ts_ok = bool(ts_resp) and ts_resp.get('retCode') == 0
-                if not ts_ok:
-                    msg = ts_resp.get('retMsg', '?') if ts_resp else 'no response'
-                    log_event(f'⛔ TRADING-STOP {sym}: {msg} — позиция без SL/TP')
-                    add_alert('SL', f'⛔ {sym}: trading-stop отклонён ({msg})')
-                state_entry['no_sl'] = not ts_ok
-                if ts_ok:
-                    state_entry['sl'] = sl_price
-                    state_entry['tp'] = tp_price
-
-                state[sym] = state_entry
-                _save_state(state)
-
-                sl_note = '⏳SL-20min' if state_entry.get('no_sl') else f'SL ${sl_price:.4f} (+{sl_pct*100:.0f}%)'
-                msg = (f'🔴 SHORT {sym}: вход ${price:.6f} лимит ${limit_price:.6f} ×{qty} ({SHORT_LEVERAGE}x) | '
-                       f'score={short_score} BB={bb_pct:.0f}% | {sl_note} | '
-                       f'TP ${tp_price:.4f}{mtf_bonus}')
-                add_alert('ENTRY', msg)
-                actions.append(sym)
-                log_event(msg)
-
         except Exception as e:
             log_event(f'⚠️ Auto-SHORT {sym}: исключение — {e}')
 
@@ -902,6 +978,7 @@ def check_auto_short(positions):
         _save_state(state)
 
     return actions
+
 
 
 def check_junk_dca(positions):
