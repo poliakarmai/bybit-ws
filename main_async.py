@@ -58,6 +58,7 @@ from .bb_scalp import check_scalp_signals, execute_scalp
 from .cleanup import cancel_expired_bot_orders, report_expired_orders
 from .correlation import check_correlation
 from .dca import check_dca
+from .flat_alarms import check_flat_alarms
 from .funding_entry import check_funding_signals, execute_funding_entry
 from .funding_rotation import check_funding_rotation
 from .margin_alerts import check_margin_utilization
@@ -1154,6 +1155,19 @@ async def async_main_loop():
                     for msg in margin_msgs:
                         add_alert('STOP', msg)
                         send_telegram_alert(msg, level='STOP')
+
+            # ── Flat-алармы по цене (латч по flatline) — каждый цикл, даже без позиций ──
+            flat_msgs, _ = await run_in_thread(check_flat_alarms, new_positions or {})
+            if isinstance(flat_msgs, list):
+                for item in flat_msgs:
+                    if not (isinstance(item, tuple) and len(item) == 2):
+                        continue
+                    kind, msg = item
+                    if kind == 'alarm':
+                        add_alert('STOP', msg)
+                        send_telegram_alert(msg, level='STOP')
+                    else:
+                        add_alert('INFO', msg)
 
             # ── Risk Manager: circuit breaker check (каждый цикл) ──
             risk_result, _risk_err = await run_in_thread(

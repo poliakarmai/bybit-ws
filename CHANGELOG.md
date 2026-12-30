@@ -7,7 +7,16 @@
 
 ---
 
-## [Unreleased] — 2026-12-29
+## [Unreleased] — 2026-12-30
+
+### Added
+- **Flat-алармы по цене (латч по flatline)**: `flat_alarms.py` + симлинк `bybit_ws/flat_alarms.py`.
+  Линии `BELOW/ABOVE` с зоной предупреждения, `latch` после пробоя (держится после отката до `ACK`),
+  снуз, трейлинг-линия без ослабления, скор 0–100, `wick_move`/`funding_against_side`, `feed_lost`.
+  `check_flat_alarms(new_positions)` в цикле `main_async` каждый цикл (события только на переходах:
+  alarm → `add_alert('STOP')` + Telegram, warn/clear → `add_alert('INFO')`). Состояние — `DATA_DIR/flat_alarms_state.json`
+  через `safe_json_write`; линии — `DATA_DIR/flat_alarms.json`. CLI: `python3 -m bybit_ws.flat_alarms arm|list|ack|snooze|demo`.
+  Тесты: `tests/test_flat_alarms.py` (10 кейсов), ruff-ратчет не вырос (46).
 
 ### Changed
 - **Порог входа: лимитка не глубже 1 % от рынка** (было 3 %). `auto_entry._ENTRY_MAX_SLIP_DEFAULT = 0.01`,

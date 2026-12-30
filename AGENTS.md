@@ -117,6 +117,7 @@ bybit-ws/
 ├── lstm_regime.py         ← LSTM-классификатор режима (5 классов; честный holdout-замер — § LSTM Market Regime)
 ├── lstm_world_model.py    ← Multi-task OHLCV prediction + entry scoring
 ├── rpc.py                ← HTTP RPC (:8766, http.server, не JSON-RPC) + /kill_switch + /metrics + one-click
+├── flat_alarms.py        ← Латч-алармы по цене (порт ядра flatline): линии BELOW/ABOVE, latch до ACK, снуз, трейлинг, скор 0–100. Линии — `DATA_DIR/flat_alarms.json`, состояние — `DATA_DIR/flat_alarms_state.json`. CLI: `python3 -m bybit_ws.flat_alarms arm|list|ack|snooze|demo`
 ├── state_db.py           ← SQLite SSOT (WAL, busy_timeout=5с). `trade_history`: pnl (net), fees, leverage, external_id, manual; миграции — `_migrate()`
 ├── file_utils.py         ← Атомарная запись: `safe_json_write` (temp + os.replace + filelock), `locked_open`
 ├── tests/                ← pytest-набор (запуск: `python3 -m pytest -q`)
