@@ -189,6 +189,8 @@ class RpcAuthMixin:
             self._handle_risk_full()
         elif path == "/rpc/circuit_breaker":
             self._handle_circuit_breaker()
+        elif path == "/rpc/onchain":
+            self._handle_onchain()
         elif path == "/rpc/analyze_history":
             self._handle_analyze_history()
         elif path == "/rpc" or path == "/":

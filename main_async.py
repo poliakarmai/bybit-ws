@@ -1388,6 +1388,17 @@ async def async_main_loop():
                 except Exception as e:
                     log_event(f'⚠️ self_learn error: {e}')
 
+            # ── Ончейн-наблюдение (раз в сутки, по mtime onchain.json) ──
+            try:
+                from .onchain import check as _onchain_check
+                _oc_alert, _oc_err = await run_in_thread(_onchain_check)
+                if _oc_err:
+                    log_event(f'⚠️ onchain: {_oc_err}')
+                if _oc_alert:
+                    send_telegram_alert(_oc_alert)
+            except Exception as e:
+                log_event(f'⚠️ main_async: onchain block: {type(e).__name__}: {e}')
+
             elapsed = time.monotonic() - t0
             if cycle % 10 == 0:
                 pos_count = len(new_positions) if new_positions else 0

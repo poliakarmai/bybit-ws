@@ -21,7 +21,7 @@ class RpcReadMixin:
                 "/rpc/all", "/rpc/positions", "/rpc/orders",
                 "/rpc/health", "/rpc/trades", "/rpc/alerts", "/rpc/metrics", "/rpc/risk",
                 "/rpc/signals", "/rpc/config", "/rpc/paths", "/rpc/ab_test_report", "/rpc/ab_status",
-                "/rpc/risk_full", "/rpc/circuit_breaker",
+                "/rpc/risk_full", "/rpc/circuit_breaker", "/rpc/onchain",
                 "/health", "/positions", "/orders", "/metrics", "/risk", "/signals", "/config",
                 "POST /scan", "POST /enter", "POST /close", "POST /calc_qty", "POST /move_sl", "POST /reset-token",
                 "POST /reload-config", "POST /pause", "POST /resume", "POST /logs",
@@ -551,3 +551,18 @@ class RpcReadMixin:
         except Exception as e:
             _rt._error(self, 'AB status error', str(e), 500)
 
+
+    def _handle_onchain(self):
+        """GET /rpc/onchain — последний снимок ончейн-метрик (onchain.json)."""
+        import json
+        path = _rt.DATA_DIR / "onchain.json"
+        if not path.exists():
+            _rt._json_response(self, {"ok": False, "reason": "no data"})
+            return
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as e:
+            log_event(f"⚠️ rpc onchain read: {type(e).__name__}: {e}")
+            _rt._json_response(self, {"ok": False, "reason": "bad json"})
+            return
+        _rt._json_response(self, data)
