@@ -115,9 +115,15 @@ def test_cycle_hook_uses_positions_mark_and_feed_lost(tmp_path):
     ev = fa.check_flat_alarms(positions={'BTCUSDT': {'mark': 99.0}}, now_ms=1000,
                               config_path=cfg, state_path=st)
     assert [k for k, _ in ev] == ['alarm']
-    # цен нет ни в positions, ни в WS — feed_lost (WS-кеш пуст в тестах)
+    # цен нет ни в positions, ни в WS — feed_lost один раз на переходе, не каждый цикл
     ev = fa.check_flat_alarms(positions={}, now_ms=2000, config_path=cfg, state_path=st)
     assert [k for k, _ in ev] == ['feed_lost']
+    ev = fa.check_flat_alarms(positions={}, now_ms=3000, config_path=cfg, state_path=st)
+    assert ev == []
+    # цены вернулись — одно событие восстановления
+    ev = fa.check_flat_alarms(positions={'BTCUSDT': {'mark': 100.5}}, now_ms=4000,
+                              config_path=cfg, state_path=st)
+    assert [k for k, _ in ev] == ['warn']
 
 
 def test_no_alarms_is_noop(tmp_path):

@@ -339,6 +339,7 @@ def check_flat_alarms(positions: dict | None = None, prices: dict | None = None,
 
     out = []
     any_price = anywhere = False
+    prev_feed_lost = bool(state.get('_meta', {}).get('feed_lost'))
     for a in alerts:
         aid = str(a.get('id') or a.get('symbol'))
         st = state.get(aid, {})
@@ -365,9 +366,13 @@ def check_flat_alarms(positions: dict | None = None, prices: dict | None = None,
         elif row['state'] == 'ARMED' and prev_state in ('WARNING', 'ALARM_TRIGGERED', 'SILENCED', 'SNOOZED'):
             out.append(('warn', f"✅ FLAT CLEAR: {_fmt_row(row)}"))
 
+    feed_lost = anywhere and not any_price
+    state['_meta'] = {'feed_lost': feed_lost}
     save_state(state, state_path)
-    if anywhere and not any_price:
+    if feed_lost and not prev_feed_lost:
         out.append(('feed_lost', f"⚠️ FLAT: линии есть ({len(alerts)}), цены нет — WS-кеш пуст"))
+    elif prev_feed_lost and not feed_lost and anywhere:
+        out.append(('warn', '✅ FLAT: цены снова есть'))
     return out
 
 
