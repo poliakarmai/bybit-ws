@@ -324,3 +324,61 @@ def test_trading_stop_reject_marks_no_sl(short):
     assert any(level == 'SL' for level, _ in snap['alerts'])
     state = short.ashort._load_state()
     assert state[SYM_A]['no_sl'] is True
+
+
+def test_vol_block_short(short):
+    """VOL BLOCK: volume_ok=False → ордер не выставляется."""
+    from bybit_ws import volume_filter
+
+    short.state['tickers'] = [_ticker(SYM_A)]
+    short.monkeypatch.setattr(volume_filter, 'volume_ok', lambda s: (False, 'turnover_ok'))
+    snap = short.run()
+
+    assert snap['return'] == []
+    assert snap['posts'] == []
+    assert short.order_calls == []
+    assert any('📊 VOL BLOCK' in line for line in snap['logs'])
+
+
+def test_entry_judge_block_short(short):
+    """ENTRY JUDGE BLOCK: should_enter=False → ордер не выставляется."""
+    from bybit_ws import entry_judge
+
+    short.state['tickers'] = [_ticker(SYM_A)]
+    short.monkeypatch.setattr(entry_judge, 'should_enter', lambda **kw: (False, 'revise'))
+    snap = short.run()
+
+    assert snap['return'] == []
+    assert snap['posts'] == []
+    assert short.order_calls == []
+    assert any('🧑‍⚖️ ENTRY JUDGE BLOCK SHORT' in line for line in snap['logs'])
+
+
+def test_conc_block_short(short):
+    """CONC BLOCK: check_symbol_concentration=False → ордер не выставляется."""
+    from bybit_ws import risk_manager
+
+    short.state['tickers'] = [_ticker(SYM_A)]
+    short.monkeypatch.setattr(risk_manager, 'check_symbol_concentration',
+                              lambda s, m, p: (False, 'concat', 0.0))
+    snap = short.run()
+
+    assert snap['return'] == []
+    assert snap['posts'] == []
+    assert short.order_calls == []
+    assert any('⚠️ CONC BLOCK SHORT' in line for line in snap['logs'])
+
+
+def test_corr_block_short(short):
+    """CORR BLOCK: max_corr_with_open > 0.85 → ордер не выставляется."""
+    from bybit_ws import correlation
+
+    short.state['tickers'] = [_ticker(SYM_A)]
+    short.state['positions'] = {'BTCUSDT': {'side': 'Buy'}}
+    short.monkeypatch.setattr(correlation, 'max_corr_with_open', lambda s, p: (0.95, 'BTCUSDT'))
+    snap = short.run()
+
+    assert snap['return'] == []
+    assert snap['posts'] == []
+    assert short.order_calls == []
+    assert any('🔗 CORR SHORT' in line for line in snap['logs'])
