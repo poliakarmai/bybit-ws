@@ -9,6 +9,24 @@
 
 ## [Unreleased] — 2026-12-30
 
+### Fixed
+- **trade_history: дубли закрытий и `strategy='unknown'` (31.12.2026)**. Bybit в
+  closed-pnl пишет `createdTime` = момент создания записи, а не входа: у
+  максимум-холдинговых закрытий он равен `updatedTime`, из-за чего `hold_hours`
+  был ≈5e-07, `entry_at == closed_at`, а окно атрибуции искало ордер входа рядом
+  с закрытием → `strategy='unknown'`. Теперь при `|updatedTime − createdTime| < 120с`
+  время входа берётся из нашей открытой строки (`StateDB.find_open_trade`,
+  допуск по цене 2%), а полное закрытие (qty ≈ размера входа) **закрывает эту
+  строку** (`StateDB.close_open_trade`) вместо вставки дубля — фантомные
+  open-строки больше не копятся. Частичные закрытия остаются отдельными строками.
+  Окно атрибуции `manual_positions._ORIGIN_LOOKBACK_MS` 24ч → 36ч
+  (1.5 × `TIME_EXIT_MAX_HOURS`), иначе входы с холдом >24ч не находились.
+  Разовый бэкфилл: `scripts/backfill_trade_history_20261231.py` (удалил 27
+  фантомных open-строк, бэкап в `~/.local/share/bybit-ws/backfill_deleted_*.json`,
+  переатрибутировал 3 закрытия `unknown`→`auto_entry` с реальным `hold_hours`).
+  Тесты: `tests/test_trade_history_close_open.py` (4 кейса) + расширение
+  `tests/test_manual_origin.py`.
+
 ### Added
 - **Фандинг — обязательное правило входа (31.12.2026)**: `gate.py` правило 14 —
   `funding_cost_pct()` считает стоимость удержания в % маржи (`|rate| × hold/interval × leverage × 100`);

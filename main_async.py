@@ -307,13 +307,36 @@ def _import_bybit_trades(data_dir):
                     existing_keys.add(key)
                     # ── SQLite: запись в trade_history для self-learn ──
                     entry_ts_raw = int(item.get('createdTime') or 0)
-                    hold_h = (ts_val - entry_ts_raw/1000) / 3600 if entry_ts_raw else None
-                    if hold_h is not None and hold_h <= 0:
-                        hold_h = None  # мусор (createdTime≈closedTime) — не пишем 0.0
+                    upd_ts_raw = int(item.get('updatedTime') or 0)
                     # closed-pnl и trade_history живут стороной ЗАКРЫТИЯ (Sell закрывает
                     # LONG), а диагностика входа и SL/TP — стороной ВХОДА.
                     closing_side = 'Buy' if side == 'buy' else 'Sell'
                     entry_side = 'Sell' if closing_side == 'Buy' else 'Buy'
+                    # ── Время входа (31.12.2026) ──────────────────────────────
+                    # Bybit пишет createdTime = момент СОЗДАНИЯ записи closed-pnl,
+                    # а не момент входа: у максимум-холдинговых закрытий он равен
+                    # updatedTime (разница — миллисекунды). Тогда и hold_hours
+                    # мусорный (≈1e-06), и окно атрибуции ищет ордер входа не там
+                    # → strategy='unknown'. Достоверный вход у нас уже записан
+                    # строкой record_entry по факту филла — берём его оттуда.
+                    open_row = None
+                    try:
+                        open_row = sync_db.find_open_trade(
+                            sym, entry_side, float(item.get('avgEntryPrice') or 0) or None)
+                    except Exception as e:
+                        log_event(f'⚠️ main_async: find_open_trade {sym}: {type(e).__name__}: {e}')
+                    garbage_entry_ts = bool(entry_ts_raw) and abs(upd_ts_raw - entry_ts_raw) < 120_000
+                    entry_ts_reliable = not garbage_entry_ts
+                    if open_row and (garbage_entry_ts or not entry_ts_raw):
+                        row_entry_at = int(open_row.get('entry_at') or 0)
+                        if row_entry_at > 0:
+                            entry_ts_raw = row_entry_at * 1000
+                            entry_ts_reliable = True
+                    hold_h = (ts_val - entry_ts_raw/1000) / 3600 if entry_ts_raw else None
+                    if not entry_ts_reliable or (hold_h is not None and hold_h <= 0):
+                        # Время входа неизвестно (closed-pnl отдал мусор, а своей
+                        # строки нет) — честнее NULL, чем 5e-07 «часа».
+                        hold_h = None
                     # Bybit отдаёт stopLoss/takeProfit=null → механизм выхода берём
                     # из SL/TP, которые мы держали у позиции, а не из знака PnL.
                     sltp = sync_db.get_position_sltp(
@@ -352,22 +375,50 @@ def _import_bybit_trades(data_dir):
                                 _manual = 1
                         except Exception:
                             _manual = 0
-                        sync_db.add_trade(
-                            symbol=sym, side=closing_side,
-                            strategy=_strategy, entry_price=float(item.get('avgEntryPrice', 0)),
-                            exit_price=price, size=qty, pnl=pnl,
-                            entry_at=int(entry_ts_raw / 1000) if entry_ts_raw else None,
-                            closed_at=int(ts_val),
-                            exit_reason=exit_reason, hold_hours=hold_h,
-                            bb_pct=diag.get('bb_pct'), rsi=diag.get('rsi'),
-                            entry_reason=diag.get('entry_reason'),
-                            # Снимок входа (01.11.2026): состояние рынка в момент входа,
-                            # а не в момент закрытия — иначе анализ «почему минус» врёт.
-                            score=diag.get('score'), regime=diag.get('regime'),
-                            funding=diag.get('funding'), confluence=diag.get('confluence'),
-                            manual=_manual,
-                            fees=fees, leverage=lev, external_id=ext_id,
-                        )
+                        # Атрибуция: префикс ордера входа точнее, чем имя, записанное
+                        # при постановке лимитки. Если префикс не распознан, но наша
+                        # открытая строка есть — берём стратегию оттуда.
+                        if _strategy == 'unknown' and open_row:
+                            _strategy = (open_row.get('strategy') or 'unknown')
+                        # Полное закрытие уже открытой у нас строки → UPDATE, а не
+                        # вставка дубля (фантомные open-строки, 31.12.2026).
+                        # Частичное закрытие (qty меньше размера входа) оставляем
+                        # отдельной строкой: остаток позиции ещё жив.
+                        _same_qty = False
+                        if open_row:
+                            try:
+                                _open_size = float(open_row.get('size') or 0)
+                                _same_qty = (_open_size > 0
+                                             and abs(_open_size - qty) / _open_size <= 0.05)
+                            except (TypeError, ValueError):
+                                _same_qty = False
+                        if open_row and _same_qty:
+                            sync_db.close_open_trade(
+                                int(open_row['id']),
+                                exit_price=price, pnl=pnl, size=qty, fees=fees,
+                                exit_reason=exit_reason, hold_hours=hold_h,
+                                closed_at=int(ts_val), external_id=ext_id,
+                                leverage=lev, manual=_manual, strategy=_strategy,
+                            )
+                            log_event(f'🧩 trade_history: закрыл открытую строку '
+                                      f'#{open_row["id"]} {sym} (без дубля)')
+                        else:
+                            sync_db.add_trade(
+                                symbol=sym, side=closing_side,
+                                strategy=_strategy, entry_price=float(item.get('avgEntryPrice', 0)),
+                                exit_price=price, size=qty, pnl=pnl,
+                                entry_at=int(entry_ts_raw / 1000) if entry_ts_raw else None,
+                                closed_at=int(ts_val),
+                                exit_reason=exit_reason, hold_hours=hold_h,
+                                bb_pct=diag.get('bb_pct'), rsi=diag.get('rsi'),
+                                entry_reason=diag.get('entry_reason'),
+                                # Снимок входа (01.11.2026): состояние рынка в момент входа,
+                                # а не в момент закрытия — иначе анализ «почему минус» врёт.
+                                score=diag.get('score'), regime=diag.get('regime'),
+                                funding=diag.get('funding'), confluence=diag.get('confluence'),
+                                manual=_manual,
+                                fees=fees, leverage=lev, external_id=ext_id,
+                            )
                         # ── Метрики: TP/SL за день. Единый фаннел всех закрытий
                         # (async-движок), иначе metrics.json не пополняется —
                         # record_alert() вызывался только из легаси main.py.
@@ -387,7 +438,9 @@ def _import_bybit_trades(data_dir):
                     except Exception as e:
                         log_event(f'⚠️ trade_history insert failed for {sym}: {e}')
                     # ── v4: Exit reason tracking + streak ──
-                    entry_ts = int(item.get('createdTime', 0)) / 1000
+                    # Время входа: если closed-pnl отдал мусор (createdTime≈updatedTime),
+                    # выше уже подставили entry_at нашей открытой строки.
+                    entry_ts = entry_ts_raw / 1000 if entry_ts_raw else 0
                     try:
                         hold_h = (ts_val - entry_ts) / 3600 if entry_ts > 0 else None
                         if hold_h is not None and hold_h <= 0:

@@ -102,9 +102,10 @@ _origin_cache: dict = {}   # (sym, since_ms) -> (ts, origin, link)
 
 # Выходные ордера живут в той же истории: SL/TP у позиции появляются ровно в
 # момент открытия (SL — 22.12 у ONDO: createdTime == openTime позиции), а
-# лимитка входа висит до налива часами. Поэтому окно тянется назад на сутки,
-# а стопы/тейки и reduceOnly из кандидатов выкидываются.
-_ORIGIN_LOOKBACK_MS = 24 * 3600 * 1000
+# лимитка входа висит до налива часами. Поэтому окно тянется назад на 1.5
+# максимума удержания (36ч при TIME_EXIT_MAX_HOURS=24, 31.12.2026), а стопы/
+# тейки и reduceOnly из кандидатов выкидываются.
+_ORIGIN_LOOKBACK_MS = 36 * 3600 * 1000
 _ORIGIN_FORWARD_MS = 900_000
 _EXIT_STOP_TYPES = ('StopLoss', 'TakeProfit', 'TrailingStop', 'PartialStopLoss')
 _EXIT_LINK_PREFIXES = ('te_',)

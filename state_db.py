@@ -297,6 +297,78 @@ class StateDB:
                 (exit_price, pnl, exit_reason, hold_hours, int(time.time()), trade_id))
             self.conn.commit()
 
+    def find_open_trade(self, symbol, entry_side=None, entry_price=None, tol_pct=2.0):
+        """Открытая строка входа (record_entry) по символу/стороне/цене.
+
+        Нужна при импорте closed-pnl: Bybit иногда отдаёт запись закрытия с
+        `createdTime ≈ updatedTime` (время входа потеряно), и тогда единственный
+        достоверный источник времени входа — наша строка, записанная по факту
+        филла. Сторона — сторона ВХОДА ('Buy' для LONG). Цена сверяется с
+        допуском `tol_pct`; при нескольких кандидатах берётся ближайшая по цене,
+        затем самая свежая. Возвращает dict-строку trade_history или None.
+        """
+        q = ("SELECT * FROM trade_history WHERE symbol=? AND closed_at IS NULL"
+             + (" AND side=?" if entry_side else "")
+             + " ORDER BY id DESC LIMIT 20")
+        params = [symbol] + ([entry_side] if entry_side else [])
+        rows = [self._row_dict(r, "trade_history")
+                for r in self.conn.execute(q, params).fetchall()]
+        if not rows:
+            return None
+        try:
+            px = float(entry_price or 0)
+        except (TypeError, ValueError):
+            px = 0.0
+        if px <= 0:
+            return rows[0]
+        def _dist(row):
+            try:
+                rp = float(row.get('entry_price') or 0)
+            except (TypeError, ValueError):
+                return float('inf')
+            if rp <= 0:
+                return float('inf')
+            return abs(rp - px) / px * 100.0
+        best = min(rows, key=_dist)
+        return best if _dist(best) <= tol_pct else None
+
+    def close_open_trade(self, trade_id, exit_price, pnl, size=None, fees=0.0,
+                         exit_reason=None, hold_hours=None, closed_at=None,
+                         external_id=None, leverage=None, manual=None, strategy=None):
+        """Закрыть строку, созданную `record_entry`, вместо вставки дубля.
+
+        Обновляет exit-поля открытой строки и ставит `closed_at` (момент
+        закрытия из closed-pnl, а не «сейчас»). `size` перезаписывается, если
+        передан: импорт видит фактический объём закрытия. `strategy`
+        перезаписывается, только если передана непустая (атрибуция по префиксу
+        orderLinkId точнее, чем имя, записанное при постановке лимитки).
+        """
+        sets = ["exit_price=?", "pnl=?", "fees=?", "exit_reason=?",
+                "hold_hours=?", "closed_at=?"]
+        params = [exit_price, pnl, fees, exit_reason, hold_hours,
+                  int(closed_at if closed_at is not None else time.time())]
+        if size is not None:
+            sets.append("size=?")
+            params.append(size)
+        if external_id is not None:
+            sets.append("external_id=?")
+            params.append(external_id)
+        if leverage is not None:
+            sets.append("leverage=?")
+            params.append(leverage)
+        if manual is not None:
+            sets.append("manual=?")
+            params.append(int(manual))
+        if strategy:
+            sets.append("strategy=?")
+            params.append(strategy)
+        params.append(trade_id)
+        with self._lock:
+            self.conn.execute(
+                f"UPDATE trade_history SET {', '.join(sets)} "
+                "WHERE id=? AND closed_at IS NULL", params)
+            self.conn.commit()
+
     def update_trade_dca(self, trade_id):
         """Инкрементировать счётчик DCA."""
         with self._lock:

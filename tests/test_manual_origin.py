@@ -120,3 +120,22 @@ def test_origin_cache_keyed_by_open_time(monkeypatch):
     assert mp.entry_origin('ONDOUSDT', first)[0] == 'auto'
     assert mp.entry_origin('ONDOUSDT', second)[0] == 'manual'
     assert mp.entry_origin('ONDOUSDT', first)[0] == 'auto'  # кеш первого входа не затёрт
+
+
+def test_entry_order_older_than_24h_is_still_found(monkeypatch):
+    """31.12.2026: позиция держалась 28ч — окно 24ч не находило ордер входа.
+
+    `createdTime` закрытия у Bybit = момент закрытия, поэтому атрибуция искала
+    вход на 28ч раньше и промахивалась → `strategy='unknown'`. Окно расширено
+    до 36ч (1.5 × TIME_EXIT_MAX_HOURS).
+    """
+    open_ms = 1_798_688_566_000          # момент закрытия (из closed-pnl)
+    entry_ms = open_ms - 28 * 3600 * 1000  # лимитка входа за 28ч до закрытия
+    orders = _orders_fixture('ae_ltcusdt_1798584553', entry_ms, open_ms)
+    monkeypatch.setattr('bybit_ws.api.fetch_order_history',
+                        lambda sym, start, end_ms=None, limit=50: orders)
+    monkeypatch.setattr('bybit_ws.api.fetch_positions', dict)
+    monkeypatch.setattr(mp, '_origin_cache', {})
+    assert mp._ORIGIN_LOOKBACK_MS >= 36 * 3600 * 1000
+    origin, link = mp.entry_origin('LTCUSDT', entry_ms)
+    assert (origin, link) == ('auto', 'ae_ltcusdt_1798584553')
