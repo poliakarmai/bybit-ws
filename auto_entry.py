@@ -462,8 +462,23 @@ def _funding_rate(sym: str):
                 'ts': now,
                 'map': {t['symbol']: float(t.get('fundingRate') or 0)
                         for t in r['result'].get('list', [])},
+                # Интервал фандинга (часы) — нужен гейту для стоимости удержания;
+                # у части инструментов поля нет → дефолт 8ч (см. gate.py).
+                'interval': {t['symbol']: float(t.get('fundingIntervalHour') or 0)
+                             for t in r['result'].get('list', [])},
             }
     return _FUNDING_CACHE.get('map', {}).get(sym)
+
+
+def _funding_info(sym: str) -> tuple:
+    """(rate, interval_h) из того же bulk-кеша, что `_funding_rate`.
+
+    rate — None, если символа нет в снимке; interval_h — None, если биржа
+    не отдала fundingIntervalHour (гейт подставит свой дефолт).
+    """
+    rate = _funding_rate(sym)
+    iv = (_FUNDING_CACHE.get('interval') or {}).get(sym) or None
+    return rate, iv
 
 
 def _count_down_days(sym: str) -> int:
@@ -1021,6 +1036,13 @@ def _gate_check_for_long(sym: str, price: float, bb2: dict, ctx: dict | None = N
         'resolved_calls': resolved,
         'day_pnl_pct': _gate_day_pnl_pct(),
     }
+    # Фандинг — обязательное правило гейта (31.12.2026): ставка и интервал из
+    # bulk-кеша тикеров (тот же запрос, что скоринг), плечо — стратегии.
+    _f_rate, _f_iv = _funding_info(sym)
+    plan['funding_rate'] = _f_rate if _f_rate is not None else float('nan')
+    if _f_iv:
+        plan['funding_interval_h'] = _f_iv
+    plan['leverage'] = _strategy_leverage('Buy')
     return gate_check(plan), plan
 
 
@@ -1826,7 +1848,7 @@ def auto_entry_scan(positions):
                 _gate_ctx = _gate_market_context(sym)
                 _lock_dir = os.path.join(DATA_DIR, 'locks')
                 os.makedirs(_lock_dir, exist_ok=True)
-                _lock_fh = open(_gate_lock_path(sym), 'w')
+                _lock_fh = open(_gate_lock_path(sym), 'w')  # noqa: SIM115 — закрывается в finally под flock
                 try:
                     fcntl.flock(_lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except OSError:

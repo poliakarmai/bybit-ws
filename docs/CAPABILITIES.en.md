@@ -41,6 +41,20 @@ BB signal (score ≥ min_score)
 | Cache | 300s TTL, key includes `sl_price:tp_price` |
 | Enabled | `BYBIT_ENTRY_JUDGE_ENABLED=1` (prod) |
 
+## 3a. Funding — mandatory entry rule
+
+Funding is checked on every entry (31.12.2026), not just as score points:
+
+| Where | What is computed |
+|-------|------------------|
+| `gate.py` (rule 14) | `cost% = \|rate\| × (hold / interval) × leverage × 100` — funding **against** the position over `hold` (default 24h = `TIME_EXIT_MAX_HOURS`). `> 1.5%` of margin → NO-GO. LONG pays at `rate > 0`, SHORT at `rate < 0`. Missing `funding_rate` on perp → fail-closed NO-GO; spot is skipped |
+| `auto_short.py` | the same calculation before placing a SHORT (`funding_cost_pct`, rate and `fundingIntervalHour` from the ticker) → `💸 ФАНДИНГ BLOCK` |
+| `auto_entry.py` | `_funding_info(sym)` → `(rate, interval_h)` from the single bulk `/v5/market/tickers` request (TTL 120s); the gate plan gets `funding_rate`, `funding_interval_h`, `leverage` |
+| `rpc_trade.build_scan_gate_plan` | passes the signal's `funding`; scan leverage is unknown → 1x |
+| Threshold | `TRADE_GATE_FUNDING_COST_MAX_PCT` (default 1.5) |
+
+Gate metrics: `funding_cost_pct`, `funding_pays_us`, `funding_payments`.
+
 ## 4. Auto-SL — ATR-adaptive
 
 Live path: `main_async.py` → `unified_sl.manage_sl` (5 modules merged, priority

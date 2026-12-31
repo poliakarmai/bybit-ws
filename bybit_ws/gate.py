@@ -23,6 +23,8 @@ LLM-судья (`entry_judge`) читает тексты и не видит чи
 | 10 | размер: 1% риска, 20% позиции, 1% ADV, Kelly-кап с 20 резолвов | 1 / 20 / 1 |
 | 12 | минимальный лот не влезает в 1% риска → NO-GO | — |
 | 13 | гэп-стресс 2×ATR на perp ≤ 10% счёта | 10.0 |
+| 14 | стоимость фандинга против позиции за hold ≤ 1.5% маржи | 1.5 |
+| 15 | funding_rate отсутствует → NO-GO (fail-closed) | — |
 
 CLI:
     python3 -m bybit_ws.gate --json '{"capital":500,"side":"long",...}'
@@ -54,6 +56,9 @@ KELLY_MIN_CALLS = 20         # до 20 резолвов Kelly не примен�
 KELLY_CAP_X = 2.0            # и не больше 2× базового риска
 MAX_GAP_LOSS_PCT = 10.0      # гэп 2 ATR на perp не должен стоить >10% счёта
 STALE_MIN_S = 300            # нижняя граница свежести данных
+FUNDING_COST_MAX_PCT = 1.5   # фандинг ПРОТИВ позиции за hold: не больше % маржи
+FUNDING_DEFAULT_INTERVAL_H = 8.0
+FUNDING_DEFAULT_HOLD_H = 24.0   # = TIME_EXIT_MAX_HOURS: дольше позицию не держим
 
 
 def _env(name, default):
@@ -80,6 +85,23 @@ def _opt(plan, key, default):
     """Число из плана с дефолтом вместо NaN (для необязательных полей)."""
     val = _num(plan, key)
     return default if math.isnan(val) else val
+
+
+def funding_cost_pct(rate, interval_h, leverage, hold_hours, side) -> tuple:
+    """Стоимость фандинга ПРОТИВ позиции за hold, в % маржи.
+
+    Возвращает (against, cost_pct): against=True, если фандинг платим мы
+    (LONG платит при rate > 0, SHORT при rate < 0). Считается в % маржи:
+    |rate| × (hold_hours / interval_h) × leverage × 100.
+    Общий хелпер для гейта и авто-шорта — одна формула на всех.
+    """
+    if rate is None or interval_h is None or interval_h <= 0:
+        return False, 0.0
+    against = (rate < 0) if str(side).lower() == 'short' else (rate > 0)
+    if not against:
+        return False, 0.0
+    n_pay = hold_hours / interval_h
+    return True, abs(rate) * n_pay * max(leverage, 1.0) * 100.0
 
 
 def check(plan):
@@ -135,6 +157,11 @@ def check(plan):
     day_pnl_pct = _opt(plan, 'day_pnl_pct', None)
     resolved_calls = int(_opt(plan, 'resolved_calls', 0.0))
     order_type = str(plan.get('order_type') or 'market').lower()
+    funding_rate = _num(plan, 'funding_rate')
+    funding_interval_h = _opt(plan, 'funding_interval_h', FUNDING_DEFAULT_INTERVAL_H)
+    leverage = _opt(plan, 'leverage', 1.0)
+    hold_hours = _opt(plan, 'hold_hours', FUNDING_DEFAULT_HOLD_H)
+    max_funding_pct = _env('FUNDING_COST_MAX_PCT', FUNDING_COST_MAX_PCT)
 
     metrics.update({
         'side': side, 'instrument': instrument, 'p_win': p_win,
@@ -317,7 +344,33 @@ def check(plan):
         if qty < by_risk * 0.999:
             notes.append(f'резать до {binding} ({qty:.4g} ед.)')
 
-    # ── 14. вердикт: NO-GO всегда с qty=0.0 ──
+    # ── 14. фандинг против позиции: стоимость удержания ≤ FUNDING_COST_MAX_PCT ──
+    # Обязательное правило (31.12.2026): ставка берётся из тикера биржи,
+    # интервал — fundingIntervalHour, плечо — плана. Стоимость считается в %%
+    # МАРЖИ: |rate| × (hold / interval) × leverage × 100. На споте фандинга нет
+    # — правило пропускается. Нет ставки на перпе → fail-closed NO-GO.
+    metrics['funding_rate'] = None if math.isnan(funding_rate) else funding_rate
+    metrics['funding_interval_h'] = funding_interval_h
+    metrics['leverage'] = leverage
+    metrics['hold_hours'] = hold_hours
+    metrics['funding_cost_pct'] = None
+    metrics['funding_pays_us'] = None
+    if instrument != 'spot':
+        if math.isnan(funding_rate):
+            fail.append('funding_rate отсутствует — стоимость фандинга не проверена')
+        else:
+            against, cost_pct = funding_cost_pct(
+                funding_rate, funding_interval_h, leverage, hold_hours, side)
+            metrics['funding_pays_us'] = not against
+            metrics['funding_cost_pct'] = cost_pct
+            metrics['funding_payments'] = hold_hours / funding_interval_h if funding_interval_h > 0 else 0.0
+            if against and cost_pct > max_funding_pct:
+                fail.append(
+                    f'фандинг против позиции: {cost_pct:.2f}% маржи за {hold_hours:.0f}ч '
+                    f'(ставка {funding_rate * 100:+.4f}%/{funding_interval_h:g}ч, '
+                    f'плечо {leverage:g}x, лимит {max_funding_pct:.1f}%)')
+
+    # ── 15. вердикт: NO-GO всегда с qty=0.0 ──
     if fail:
         return {'verdict': 'NO-GO', 'qty': 0.0, 'reasons': fail + notes,
                 'metrics': metrics}

@@ -170,6 +170,9 @@ def scan(monkeypatch, tmp_path):
     # гейт: реальный модуль нужен для проверки сборки плана; состояние — правками
     from bybit_ws import gate
     monkeypatch.setenv('TRADE_GATE_KILL_SWITCH', str(tmp_path / 'KILL'))
+    # Фандинг (31.12.2026): правило обязательное, fail-closed; у _fake_bybit нет
+    # тикеров → подменяем источник ставки нейтральным значением.
+    monkeypatch.setattr(ae, '_funding_info', lambda sym: (0.00001, 8.0))
     monkeypatch.setattr(position_sizing, 'get_atr', lambda sym, iv='D', **k: ATR)
     monkeypatch.setattr(position_sizing, 'get_deposit', lambda: state['capital'])
     # дневной PnL: в тесте — фиксированный 0.0, иначе читается живой risk_manager

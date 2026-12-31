@@ -41,6 +41,12 @@ def build_scan_gate_plan(s: dict, capital: float, tf_seconds: float,
         'capital': capital, 'side': 'short' if mode == 'SHORT' else 'long',
         'entry': entry, 'stop': stop, 'target': middle,
         'atr': atr if atr is not None else float('nan'),
+        # Фандинг (31.12.2026) — обязательное правило гейта: ставка из
+        # тикера (s['funding']), интервал — из поля, если есть. Плечо тут
+        # неизвестно (скан advisory) → 1x, стоимость в % ноционала.
+        'funding_rate': s['funding'] if s.get('funding') is not None else float('nan'),
+        'funding_interval_h': s.get('funding_interval_h') or 8.0,
+        'leverage': 1.0,
         # Лимитный вход: юзер входит лимиткой на уровне entry — в момент
         # исполнения last_close ≈ entry, и правило погони (калиброванное для
         # market-входов auto_entry) структурно выполнено. Сравнение planned

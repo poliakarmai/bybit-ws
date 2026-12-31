@@ -114,6 +114,8 @@ def _plan(**over):
         'tf_seconds': 86400, 'instrument': 'perp', 'min_order_amt': 5.0,
         'min_order_qty': 0.1, 'adv_usd': 0, 'p_win': 0.5, 'day_pnl_pct': 0.0,
         'resolved_calls': 0, 'order_type': 'limit',
+        # фандинг — обязательное правило (31.12.2026): нейтральная ставка
+        'funding_rate': 0.0, 'funding_interval_h': 8.0, 'leverage': 1.0,
     }
     p.update(over)
     return p

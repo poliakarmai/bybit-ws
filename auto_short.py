@@ -526,6 +526,24 @@ def _short_score_and_size(sym, bb, t, is_junk, last_price, middle, mtf_conf, *,
     if qty <= 0:
         return None
 
+    # ── Фандинг (31.12.2026): обязательный фильтр входа — как в гейте LONG.
+    # Если ставка ПРОТИВ шорта (положительная) и стоимость за hold > лимита —
+    # не входим (тикер несёт fundingRate/fundingIntervalHour из /tickers).
+    try:
+        from .gate import FUNDING_COST_MAX_PCT, FUNDING_DEFAULT_HOLD_H, funding_cost_pct
+        _fr = float(t.get('fundingRate') or 0)
+        _fiv = float(t.get('fundingIntervalHour') or 8)
+        _against, _fcost = funding_cost_pct(_fr, _fiv, SHORT_LEVERAGE,
+                                            FUNDING_DEFAULT_HOLD_H, 'short')
+        if _against and _fcost > FUNDING_COST_MAX_PCT:
+            log_event(f'💸 ФАНДИНГ BLOCK {sym}: {_fcost:.2f}% маржи за '
+                      f'{FUNDING_DEFAULT_HOLD_H:.0f}ч (rate {_fr * 100:+.4f}%/{_fiv:g}ч, '
+                      f'{SHORT_LEVERAGE}x, лимит {FUNDING_COST_MAX_PCT:.1f}%)')
+            return None
+    except Exception as e:
+        log_event(f'⚠️ auto_short funding check {sym}: {type(e).__name__}: {e}')
+        return None  # fail-closed: без проверки фандинга не входим
+
     price = _round_to_tick(last_price, sym)
     tp_price = _round_to_tick(middle, sym)
     return {

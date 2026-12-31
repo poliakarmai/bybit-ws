@@ -65,7 +65,7 @@ def test_plan_levels_pass_gate_sanity():
     """Здоровый LONG-план (stop<entry<target) проходит уровневое правило гейта."""
     from bybit_ws import gate
     s = {'mode': 'LONG', 'lower_bb': 100.0, 'middle_bb': 130.0,
-         'upper_bb': 160.0, 'price': 110.0, 'turnover': 5e8}
+         'upper_bb': 160.0, 'price': 110.0, 'turnover': 5e8, 'funding': 0.0}
     plan = rt.build_scan_gate_plan(s, 1000.0, 86400.0, atr=4.0,
                                    data_age_s=60.0, day_pnl_pct=-0.5,
                                    resolved_calls=0)

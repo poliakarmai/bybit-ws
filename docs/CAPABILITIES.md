@@ -41,6 +41,20 @@ BB-сигнал (score ≥ min_score)
 | Кэш | 300s TTL, ключ включает `sl_price:tp_price` |
 | Включён | `BYBIT_ENTRY_JUDGE_ENABLED=1` (прод) |
 
+## 3a. Фандинг — обязательное правило входа
+
+Фандинг проверяется на каждом входе (31.12.2026), а не только очками в скоре:
+
+| Где | Что считается |
+|-----|----------------|
+| `gate.py` (правило 14) | `cost% = \|rate\| × (hold / interval) × leverage × 100` — фандинг **против** позиции за `hold` (по умолчанию 24ч = `TIME_EXIT_MAX_HOURS`). `> 1.5%` маржи → NO-GO. LONG платит при `rate > 0`, SHORT — при `rate < 0`. Нет `funding_rate` на перпе → fail-closed NO-GO; спот пропускается |
+| `auto_short.py` | тот же расчёт перед постановкой SHORT (`funding_cost_pct`, ставка и `fundingIntervalHour` из тикера) → `💸 ФАНДИНГ BLOCK` |
+| `auto_entry.py` | `_funding_info(sym)` → `(rate, interval_h)` из одного bulk-запроса `/v5/market/tickers` (TTL 120с); план гейта получает `funding_rate`, `funding_interval_h`, `leverage` |
+| `rpc_trade.build_scan_gate_plan` | передаёт `funding` сигнала; плечо скана неизвестно → 1x |
+| Порог | `TRADE_GATE_FUNDING_COST_MAX_PCT` (дефолт 1.5) |
+
+Метрики гейта: `funding_cost_pct`, `funding_pays_us`, `funding_payments`.
+
 ## 4. Auto-SL — ATR-adaptive
 
 Живой контур: `main_async.py` → `unified_sl.manage_sl` (5 модулей слиты, приоритет

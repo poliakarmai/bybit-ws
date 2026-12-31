@@ -57,6 +57,11 @@ def plan(**over):
         'p_win': 0.5,
         'day_pnl_pct': 0.0,
         'resolved_calls': 0,
+        # Фандинг — обязательное правило (31.12.2026): нейтральная ставка,
+        # 8ч-интервал, 1x. Тесты фандинга переопределяют эти поля.
+        'funding_rate': 0.0,
+        'funding_interval_h': 8.0,
+        'leverage': 1.0,
     }
     p.update(over)
     return p
@@ -249,9 +254,9 @@ def test_gap_threshold_default_is_10_not_3(gate, monkeypatch):
     """
     from bybit_ws import gate as g
     assert g.MAX_GAP_LOSS_PCT == pytest.approx(10.0)
-    profile = dict(capital=500.0, entry=0.745, stop=0.745 - 2 * 0.0686,
-                   target=0.745 + 2 * 2 * 0.0686, atr=0.0686, last_close=0.745,
-                   instrument='perp', min_order_amt=0.0, min_order_qty=0.0)
+    profile = {'capital': 500.0, 'entry': 0.745, 'stop': 0.745 - 2 * 0.0686,
+               'target': 0.745 + 2 * 2 * 0.0686, 'atr': 0.0686, 'last_close': 0.745,
+               'instrument': 'perp', 'min_order_amt': 0.0, 'min_order_qty': 0.0}
     res = gate.check(plan(**profile))
     # гэп при полном риске: 1% * (risk+2ATR)/risk = 1% * (0.1372+0.1372)/0.1372
     assert res['metrics']['gap_loss_pct'] == pytest.approx(2.0, abs=0.01)
@@ -342,7 +347,7 @@ def _run_cli(payload):
     env.pop('PYTHONPATH', None)
     return subprocess.run(
         [sys.executable, '-m', 'bybit_ws.gate', '--json', json.dumps(payload)],
-        capture_output=True, text=True, cwd=ROOT, env=env, timeout=60,
+        capture_output=True, text=True, cwd=ROOT, env=env, timeout=60, check=False,
     )
 
 
@@ -412,3 +417,70 @@ def test_kill_switch_default_is_absolute_in_data_dir(gate):
     """Стоп-кран по умолчанию — абсолютный путь рядом с данными, не cwd."""
     assert os.path.isabs(gate.DEFAULT_KILL_SWITCH), gate.DEFAULT_KILL_SWITCH
     assert gate.DEFAULT_KILL_SWITCH.endswith('KILL')
+
+
+# ── 18. фандинг против позиции (31.12.2026, правило 14) ───────────────────
+def test_funding_neutral_is_go(gate):
+    res = gate.check(plan(funding_rate=0.0))
+    assert res['verdict'] == 'GO', reasons_text(res)
+
+
+def test_funding_pays_us_is_go(gate):
+    """SHORT при положительной ставке: фандинг платят нам — не блокируем.
+
+    Положительный фандинг = лонги платят шортам. Для SHORT это доход.
+    """
+    res = gate.check(plan(side='short', entry=0.745, stop=0.82,
+                          target=0.66, atr=0.0421, funding_rate=0.02))
+    assert 'фандинг против позиции' not in reasons_text(res), reasons_text(res)
+    assert res['metrics']['funding_pays_us'] is True
+    assert res['metrics']['funding_cost_pct'] == 0.0
+
+
+def test_funding_against_over_limit_is_no_go(gate):
+    """LONG платит: 0.004×3 платежа×10x = 12% маржи > 1.5% → NO-GO."""
+    res = gate.check(plan(funding_rate=0.004, funding_interval_h=8.0,
+                          leverage=10.0, hold_hours=24.0))
+    assert res['verdict'] == 'NO-GO', reasons_text(res)
+    assert 'фандинг против позиции' in reasons_text(res)
+    assert res['metrics']['funding_cost_pct'] == pytest.approx(12.0)
+
+
+def test_funding_against_under_limit_is_go(gate):
+    """LONG платит: 0.0001×3×3x = 0.9% маржи ≤ 1.5% → GO."""
+    res = gate.check(plan(funding_rate=0.0001, funding_interval_h=8.0,
+                          leverage=3.0, hold_hours=24.0))
+    assert res['verdict'] == 'GO', reasons_text(res)
+    assert res['metrics']['funding_cost_pct'] == pytest.approx(0.09)
+
+
+def test_funding_short_against_positive_rate_is_no_go(gate):
+    """SHORT платит при отрицательной ставке: 0.002×3×10x = 6% → NO-GO."""
+    res = gate.check(plan(side='short', entry=0.745, stop=0.82, target=0.62,
+                          atr=0.0421, funding_rate=-0.002, funding_interval_h=8.0,
+                          leverage=10.0, hold_hours=24.0))
+    assert res['verdict'] == 'NO-GO', reasons_text(res)
+    assert 'фандинг против позиции' in reasons_text(res)
+
+
+def test_funding_missing_is_fail_closed_but_spot_skips(gate):
+    """Перп без funding_rate → NO-GO; спот — фандинга нет, правило пропущено."""
+    p = plan()
+    p.pop('funding_rate')
+    assert gate.check(p)['verdict'] == 'NO-GO'
+
+    p_spot = plan(instrument='spot')
+    p_spot.pop('funding_rate')
+    assert gate.check(p_spot)['verdict'] == 'GO'
+
+
+def test_funding_cost_pct_helper_directions():
+    from bybit_ws.gate import funding_cost_pct
+    against, cost = funding_cost_pct(0.001, 8.0, 10.0, 24.0, 'long')
+    assert against and cost == pytest.approx(3.0)
+    against, cost = funding_cost_pct(-0.001, 8.0, 10.0, 24.0, 'long')
+    assert not against and cost == 0.0
+    against, cost = funding_cost_pct(-0.001, 8.0, 10.0, 24.0, 'short')
+    assert against and cost == pytest.approx(3.0)   # шорт платит при минусе
+    assert funding_cost_pct(0.001, 0, 10.0, 24.0, 'long') == (False, 0.0)
+    assert funding_cost_pct(None, 8.0, 10.0, 24.0, 'long') == (False, 0.0)

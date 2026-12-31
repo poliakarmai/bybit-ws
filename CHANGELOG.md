@@ -10,6 +10,14 @@
 ## [Unreleased] — 2026-12-30
 
 ### Added
+- **Фандинг — обязательное правило входа (31.12.2026)**: `gate.py` правило 14 —
+  `funding_cost_pct()` считает стоимость удержания в % маржи (`|rate| × hold/interval × leverage × 100`);
+  фандинг против позиции дороже `TRADE_GATE_FUNDING_COST_MAX_PCT` (1.5% маржи за hold 24ч) → NO-GO,
+  нет `funding_rate` на перпе → fail-closed. `auto_short.py` — тот же расчёт перед SHORT
+  (`💸 ФАНДИНГ BLOCK`). `auto_entry._funding_info()` отдаёт `(rate, fundingIntervalHour)` из
+  того же bulk-запроса тикеров; план гейта получает `funding_rate/funding_interval_h/leverage`;
+  `rpc_trade.build_scan_gate_plan` передаёт funding сигнала (плечо скана 1x).
+  Тесты: 8 кейсов в `tests/test_gate.py`; фикстуры получили нейтральный funding.
 - **Flat-алармы по цене (латч по flatline)**: `flat_alarms.py` + симлинк `bybit_ws/flat_alarms.py`.
   Линии `BELOW/ABOVE` с зоной предупреждения, `latch` после пробоя (держится после отката до `ACK`),
   снуз, трейлинг-линия без ослабления, скор 0–100, `wick_move`/`funding_against_side`, `feed_lost`.
