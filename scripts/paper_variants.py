@@ -57,7 +57,8 @@ def load_state():
 
 def save_state(st):
     tmp = STATE + '.tmp'
-    json.dump(st, open(tmp, 'w'), ensure_ascii=False)
+    with open(tmp, 'w') as fh:
+        json.dump(st, fh, ensure_ascii=False)
     os.replace(tmp, STATE)
 
 
@@ -130,9 +131,41 @@ def resolve_variant(v, item):
         if b[1] >= tp:
             return 'closed', (tp - entry) / r_unit
     if time.time() * 1000 > t0 + HORIZON_H * 3600 * 1000:
-        last = bars[-1][3]
+        # горизонт вышел: закрываем по нейтральной отметке последнего бара.
+        # В кеше h1_bars лежат только (ts, high, low) — close нет, а брать low
+        # или high значит смещать результат в минус/плюс по построению.
+        last = (bars[-1][1] + bars[-1][2]) / 2
         return 'closed', (last - entry) / r_unit
     return 'filled', None
+
+
+def _variant_specs(item):
+    """Спецификации всех вариантов: имя → (уровень, ttl_h).
+
+    Один источник правды для seed() и ensure_variants(): новый вариант,
+    добавленный здесь, автоматически досоздаётся у уже засеянных сигналов,
+    иначе report() показывает seeds=0 и вариант копит статистику месяцами.
+    """
+    lower = item['lower']
+    return {
+        'cap_2h': (item['base_level'], 2),
+        'cap_24h': (item['base_level'], 24),
+        'deep_24h': (lower * 0.855, 24),
+        'd090_12h': (lower * 0.90, 12),
+    }
+
+
+def ensure_variants(st):
+    """Досоздать отсутствующие варианты у ранее засеянных сигналов."""
+    added = 0
+    for it in st['items']:
+        specs = _variant_specs(it)
+        for name, (level, ttl) in specs.items():
+            if name in it['variants']:
+                continue
+            it['variants'][name] = {'level': level, 'ttl_h': ttl, 'status': 'waiting', 'r': None}
+            added += 1
+    return added
 
 
 def seed(st):
@@ -154,22 +187,26 @@ def seed(st):
         item = {
             'id': key, 'symbol': sym, 'side': side, 'ts': ts, 'base_level': price,
             'lower': d['lower'], 'mid': d['mid'], 'atr': d['atr'],
-            'variants': {
-                'cap_2h': {'level': price, 'ttl_h': 2, 'status': 'waiting', 'r': None},
-                'cap_24h': {'level': price, 'ttl_h': 24, 'status': 'waiting', 'r': None},
-                'deep_24h': {'level': d['lower'] * 0.855, 'ttl_h': 24, 'status': 'waiting', 'r': None},
-            },
+            'variants': {},
         }
+        # d090_12h — из скрина на годовом кеше (52 символа, 8760 часов, fee 0.055%×2):
+        # единственная ячейка, положительная во всех трёх окнах (365/180/90 дн)
+        # при n≥70 — PF 2.63 / 1.45 / 1.28, avgR +0.61 / +0.20 / +0.12.
+        for name, (level, ttl) in _variant_specs(item).items():
+            item['variants'][name] = {'level': level, 'ttl_h': ttl, 'status': 'waiting', 'r': None}
         st['items'].append(item)
         st['seeded'][key] = ts
 
 
 def tick(st):
     seed(st)
+    added = ensure_variants(st)
+    if added:
+        print(f'[variants] досоздано {added} записей у старых сигналов', flush=True)
     open_items = [it for it in st['items'] if any(v['status'] in ('waiting', 'filled') for v in it['variants'].values())]
     for it in open_items:
         it['_h1'] = h1_bars(it['symbol'], it['ts'] * 1000 - 3600000)
-        for name, v in it['variants'].items():
+        for v in it['variants'].values():
             if v['status'] in ('waiting', 'filled'):
                 status, r = resolve_variant(v, it)
                 if status != 'waiting':
@@ -182,8 +219,8 @@ def tick(st):
 
 
 def report(st):
-    for name in ('cap_2h', 'cap_24h', 'deep_24h'):
-        vs = [it['variants'][name] for it in st['items']]
+    for name in ('cap_2h', 'cap_24h', 'deep_24h', 'd090_12h'):
+        vs = [it['variants'][name] for it in st['items'] if name in it['variants']]
         filled = [v for v in vs if v['status'] in ('closed', 'filled')]
         closed = [v for v in vs if v['status'] == 'closed' and v['r'] is not None]
         rs = [v['r'] for v in closed]
